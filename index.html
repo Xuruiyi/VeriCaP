@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fcfbf7">
-  <title>VeriCaP — Verifiable Code as Policies for Robotic Manipulation</title>
-  <meta name="description" content="VeriCaP turns robot programs into verifiable policies: public RGB-D execution, independent physics replay, and paired regression gating achieving 94% Pos, 94% Task, and 90% Cross-Benchmark.">
+  <title>VeriCaP — Verifiable Code as Policies for Reliable Robotic Manipulation</title>
+  <meta name="description" content="VeriCaP turns robot programs into verifiable policies: public RGB-D execution, independent physics replay, and paired regression gating achieving 99.5% (796/800, 0 breaches) across all 40 LIBERO tasks, 94% Unseen Tasks, and 90% Robosuite Cross-Benchmark.">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="VeriCaP — Verifiable Code as Policies for Robotic Manipulation">
-  <meta property="og:description" content="Public RGB-D code, frozen 20 Hz execution, and independent physics replay achieving 94% Pos, 94% Task, and 90% Cross-Benchmark.">
+  <meta property="og:title" content="VeriCaP — Verifiable Code as Policies for Reliable Robotic Manipulation">
+  <meta property="og:description" content="Public RGB-D code, frozen 20 Hz execution, and independent physics replay achieving 99.5% (796/800, 0 breaches) on LIBERO 40-Task Suite, 94% Unseen Tasks, and 90% Robosuite Cross-Benchmark.">
   <meta property="og:url" content="https://xuruiyi.github.io/VeriCaP/">
   <link rel="icon" type="image/svg+xml" href="assets/svg/logo.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Kalam:wght@400;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Nunito:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/styles.css?v=20261217d">
+  <link rel="stylesheet" href="assets/css/styles.css?v=20261217e">
 </head>
 <body>
   <a class="skip" href="#overview">Skip to content</a>
@@ -30,6 +30,7 @@
         <a href="#showcase">Showcase</a>
         <a href="#method">Method</a>
         <a href="#results">Results</a>
+        <a href="#matrix">800-Slot Audit</a>
         <a href="#diagnostics">Rescues</a>
         <a href="#demos">Videos</a>
       </div>
@@ -50,7 +51,7 @@
     <!-- ======================== LIGHT EDITORIAL HERO ======================== -->
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-content">
-        <p class="eyebrow"><span class="status-dot"></span> <span id="hero-eyebrow">VERIFIABLE ROBOTIC MANIPULATION</span></p>
+        <p class="eyebrow"><span class="status-dot"></span> <span id="hero-eyebrow">VERIFIABLE ROBOTIC MANIPULATION · 796/800 (99.5%) ON LIBERO 40-TASK SUITE</span></p>
         <div class="hero-brand-lockup">
           <img src="assets/svg/logo.svg" alt="" width="46" height="46">
           <span>Veri<em>CaP</em></span>
@@ -60,15 +61,15 @@
         <div class="authors" id="hero-authors"></div>
         <div class="affiliations" id="hero-affiliations"></div>
         <div class="hero-actions">
-          <a class="button primary" href="#method">How it works <span aria-hidden="true">&#8595;</span></a>
-          <a class="hero-text-link" href="#results">Explore results <span aria-hidden="true">&#8595;</span></a>
-          <a class="hero-text-link" href="#demos">Explore the videos <span aria-hidden="true">&#8595;</span></a>
+          <a class="button primary" href="#results">Explore 796/800 results <span aria-hidden="true">&#8595;</span></a>
+          <a class="hero-text-link" href="#matrix">800-slot audit matrix <span aria-hidden="true">&#8595;</span></a>
+          <a class="hero-text-link" href="#demos">Explore 55 task videos <span aria-hidden="true">&#8595;</span></a>
         </div>
       </div>
 
       <div class="hero-media" id="hero-media"></div>
       <div class="hero-bottom">
-        <span>PUBLIC RGB-D CODE · INDEPENDENT PHYSICS REPLAY · ZERO IN-LOOP LLM</span>
+        <span>PUBLIC RGB-D CODE · INDEPENDENT PHYSICS REPLAY · ZERO IN-LOOP LLM · 796/800 (99.5%) ON 40 LIBERO TASKS</span>
         <button id="motion-toggle" type="button" aria-pressed="false">&#8545; Pause previews</button>
       </div>
     </section>
@@ -78,7 +79,8 @@
       <div>
         <a id="strip-paper-link" href="#">Paper <span>&#8599;</span></a>
         <a id="strip-github-link" href="https://github.com/Xuruiyi/VeriCaP" target="_blank" rel="noopener noreferrer">Code on GitHub <span>&#8599;</span></a>
-        <a href="#demos">Multi-View Explorer (15 Tasks) <span>&#8595;</span></a>
+        <a href="#matrix">800-Slot Acceptance Matrix <span>&#8595;</span></a>
+        <a href="#demos">Multi-View Explorer (55 Tasks) <span>&#8595;</span></a>
         <a href="#citation">BibTeX <span>&#8595;</span></a>
       </div>
     </div>
@@ -90,7 +92,7 @@
           <p class="eyebrow" id="showcase-eyebrow">VERICAP IN ACTION</p>
           <h2 id="showcase-title"></h2>
         </div>
-        <a class="text-link" href="#demos">Browse all 15 tasks <span>&#8595;</span></a>
+        <a class="text-link" href="#demos">Browse all 55 tasks <span>&#8595;</span></a>
       </div>
 
       <div class="showcase-toolbar">
@@ -119,13 +121,13 @@
         <h2>A robot program you can<br>actually <em>verify.</em></h2>
       </div>
       <div class="intro-copy">
-        <p class="lead">Synthesized code can exit cleanly while quietly failing in physics—leaving a door slightly ajar, losing contact during transport, or disturbing nearby objects.</p>
-        <p>VeriCaP builds verifiable Code-as-Policies on top of NVIDIA ASPIRE v1.0. An LLM code author develops programs from public RGB-D observations, robot state, prior skills, and failure traces, then freezes them for 20 Hz execution with zero in-loop LLM calls. Every run records its exact issued controls for independent replay from the same reset state <em>s</em><sub>0</sub>—verifying goal stability at stop and +10 steps, object release and support, and continuous protection of required relations.</p>
+        <p class="lead">Synthesized code can exit cleanly while quietly failing in physics—leaving a door slightly ajar, losing contact during transport, pinning an object rim without releasing, or disturbing nearby distractors.</p>
+        <p>VeriCaP builds verifiable Code-as-Policies on top of NVIDIA ASPIRE v1.0. An LLM code author develops programs from public RGB-D observations, robot state, prior skills, and failure traces, then freezes them for 20 Hz execution with zero in-loop LLM calls. Every run records its exact issued controls for independent replay from the same reset state <em>s</em><sub>0</sub>—verifying goal stability at stop and +10 steps, clean release and &ge;50% direct surface support, and continuous protection of required relations.</p>
         <div class="inline-loop">
           <span>Develop &amp; freeze code</span><b>&rarr;</b>
           <span>Execute &amp; log controls</span><b>&rarr;</b>
           <span>Replay &amp; verify physics</span><b>&rarr;</b>
-          <span>Validate shared skills</span><b>&#8634;</b>
+          <span>Validate &amp; transfer skills</span><b>&#8634;</b>
         </div>
       </div>
     </section>
@@ -137,7 +139,7 @@
           <p class="eyebrow">02 / HOW IT WORKS</p>
           <h2 id="method-title">Calibrated execution,<br><em>independent verification.</em></h2>
         </div>
-        <p>Public observations drive frozen robot code. Isolated physics replay audits every step. Paired same-seed regression gates decide what enters the library.</p>
+        <p>Public observations drive frozen robot code. Isolated physics replay audits every step. Paired same-seed regression gates decide what enters the shared skill library.</p>
       </div>
 
       <div class="method-loop" aria-label="VeriCaP verification loop">
@@ -145,15 +147,15 @@
         <span class="loop-arrow" aria-hidden="true">&rarr;</span>
         <div><span class="loop-role">02 · FROZEN EXECUTION</span><strong>Run &amp; log controls</strong><span>20 Hz execution · zero in-loop LLM</span></div>
         <span class="loop-arrow" aria-hidden="true">&rarr;</span>
-        <div><span class="loop-role">03 · PHYSICAL VERIFICATION</span><strong>Replay &amp; verify</strong><span>Stop +10 stability · placement · protection</span></div>
-        <p class="loop-return">&#8630; Shared skill validation: same start and prefix, change one skill — measure activation, recovery, and retention.</p>
+        <div><span class="loop-role">03 · PHYSICAL VERIFICATION</span><strong>Replay &amp; verify</strong><span>Stop +10 stability · &ge;50% support · protection</span></div>
+        <p class="loop-return">&#8630; Shared skill validation &amp; transfer: same start and prefix, change one skill or parameter — verify activation, cross-task rescue, and zero regressions.</p>
       </div>
 
       <figure class="paper-figure">
         <img id="arch-img" src="assets/figures/VeriCaP-EN.svg" alt="VeriCaP framework diagram: Program development with an LLM code author and development trials, Frozen program execution recording issued controls from s0, Independent replay for Physical verification (Goal stability at stop and +10 steps, Object placement release and support, Protection of required relations), and Shared skill validation comparing a baseline and single-skill candidate on the same start and prefix." loading="lazy" data-zoom="assets/figures/VeriCaP-EN.svg">
         <figcaption>
           <span>THE COMPLETE FRAMEWORK</span>
-          <p>VeriCaP decouples <strong>program development</strong> (LLM authoring from public RGB-D, prior skills, and failure traces), <strong>frozen program execution</strong> (recording exact issued controls from <em>s</em><sub>0</sub>), <strong>physical verification</strong> via independent replay (goal stability at stop and +10 steps, object release &amp; support, and protection), and <strong>shared skill validation</strong> (changing one skill on the same start and prefix to verify activation, recovery, and retention). <button type="button" id="arch-enlarge">Enlarge &#8599;</button></p>
+          <p>VeriCaP decouples <strong>program development</strong> (LLM authoring from public RGB-D, prior skills, and failure traces), <strong>frozen program execution</strong> (recording exact issued controls from <em>s</em><sub>0</sub>), <strong>physical verification</strong> via independent replay (goal stability at stop and +10 steps, object release &amp; direct support, and continuous protection), and <strong>shared skill validation</strong> (changing one skill on the same start and prefix to verify activation, recovery, and cross-task transfer). <button type="button" id="arch-enlarge">Enlarge &#8599;</button></p>
         </figcaption>
       </figure>
 
@@ -166,15 +168,15 @@
         <div class="method-body">
           <p class="eyebrow">PROGRAM DEVELOPMENT &amp; CALIBRATED FROZEN EXECUTION</p>
           <h3>Develop from public observations, then execute frozen at 20 Hz.</h3>
-          <p>During program development, an LLM code author reads the task instruction, public RGB-D observations, robot state, and reusable skills to draft robot code, iterating on failure traces from development trials before freezing the program. Once frozen, execution runs deterministically at 20 Hz with zero in-loop LLM queries and logs every issued control vector.</p>
-          <p>Because even a 3.5 mm mismatch between the IK solver end-effector (207.0 mm) and the physical parallel gripper (203.5 mm) cascades into failed grasps and drawer jams, VeriCaP applies explicit tool-frame calibration (verified across 1,575 terminal states) and passes post-grasp object geometry via <code>AttachmentHandoff</code>:</p>
+          <p>During program development, an LLM code author reads the task instruction, public RGB-D observations, robot state, and reusable skills to draft robot code, iterating on failure traces from development trials before freezing all 222 source/config files and 40 task identities. Once frozen, execution runs deterministically at 20 Hz with zero in-loop LLM queries and logs every issued control vector.</p>
+          <p>Because even a 3.5 mm mismatch between the IK solver end-effector (207.0 mm) and the physical parallel gripper (203.5 mm) cascades into failed grasps and drawer jams, VeriCaP applies explicit tool-frame calibration, whole-path continuous IK pre-checking, and post-grasp geometry handoff via <code>AttachmentHandoff</code>:</p>
           <div class="equation" aria-label="Attachment handoff placement equations">
             z<sub>E</sub> = z<sub>surface</sub> + eef_to_bottom + gap &nbsp;&nbsp;|&nbsp;&nbsp; T<sub>BE</sub>* = T<sub>BO</sub>* &middot; T<sub>EO</sub><sup>&minus;1</sup>
           </div>
-          <aside class="method-aside"><strong>Three-valued public checks prevent false stops.</strong> Public RGB-D checkers (<code>vericap_check</code>) return <em>True</em>, <em>False</em>, or <em>Unknown</em>. When the wrist camera is occluded or narrow, missing pixels mark the relation unknown rather than falsely dropping a validly held object.</aside>
+          <aside class="method-aside"><strong>Three-valued public checks prevent false stops &amp; mis-grasps.</strong> Public RGB-D checkers return <em>True</em>, <em>False</em>, or <em>Unknown</em>. When a target bowl is missing after reset or dual-bowl identity is ambiguous, VeriCaP re-observes or safely aborts instead of mis-grasping a protected distractor—contributing to <strong>0 protection breaches across all 800 r01 slots</strong>.</aside>
           <details class="technical-detail">
-            <summary>Public privilege boundary &amp; static lint contract</summary>
-            <p>Before execution, static linting verifies camera fields (such as <code>depth_m</code>), public API signatures, and zero access to simulator ground-truth poses, contact forces, or privileged evaluator logs. Once frozen, programs run at 20 Hz with zero LLM latency.</p>
+            <summary>Public privilege boundary, static lint &amp; layout deduplication</summary>
+            <p>Before validation or acceptance, dependency auditing verifies exact imported modules and zero access to simulator ground-truth poses, contact forces, seeds, or privileged evaluator logs. Across LIBERO-40, physical layout registration deduplicates <strong>2,829 unique layouts</strong> by object joints and static geometry (plus 220 archived historical records), preventing accidental layout reuse across development, validation, and formal acceptance.</p>
             <pre><code># AttachmentHandoff verified placement height example
 # Receiving surface z = 0.120 m, gap = 0.005 m
 # Object bottom offsets 0.040 m vs 0.090 m -> z_E = 0.165 m vs 0.215 m</code></pre>
@@ -190,10 +192,10 @@
         </div>
         <div class="method-body">
           <p class="eyebrow">INDEPENDENT REPLAY &amp; PHYSICAL VERIFICATION</p>
-          <h3>Replay exact issued controls to audit stability, placement, and protection.</h3>
-          <p>A simulator goal flag can flash true mid-trajectory while the gripper still holds the object, or pass at the final frame even after a required relation broke mid-flight. VeriCaP resets an isolated evaluator to <em>s</em><sub>0</sub>, replays the exact recorded control sequence, and checks three physical obligations: <strong>Goal stability</strong> (at stop and for 10 more steps), <strong>Object placement</strong> (clean release and physical support), and <strong>Protection</strong> (preserving required relations throughout).</p>
+          <h3>Replay exact issued controls to audit stability, support, and protection.</h3>
+          <p>A simulator goal flag can flash true mid-trajectory while the gripper still pins the object, or pass at the final frame while a mug bounces off the microwave floor or a distractor shifts. VeriCaP resets an isolated evaluator to <em>s</em><sub>0</sub>, replays the exact recorded control sequence, and checks three physical obligations: <strong>Goal stability</strong> (at stop and for 10 more zero-delta steps), <strong>Object placement</strong> (clean release and &ge;50% direct target-surface weight support), and <strong>Protection</strong> (preserving prerequisites and keeping every non-target sibling object within 2 cm / 15&deg; throughout).</p>
 
-          <!-- Interactive 4-Tier Audit Slider (InteractVLA .time-demo style!) -->
+          <!-- Interactive 4-Tier Audit Slider -->
           <div class="time-demo" aria-labelledby="audit-demo-title">
             <div class="demo-heading">
               <div>
@@ -218,33 +220,33 @@
       <article class="method-detail">
         <div class="method-margin">
           <span class="chapter-number">03</span>
-          <span class="handnote">Change one skill.<br>Keep what works.</span>
+          <span class="handnote">Change one skill.<br>Transfer what works.</span>
         </div>
         <div class="method-body">
-          <p class="eyebrow">SHARED SKILL VALIDATION &amp; PAIRED GATING</p>
-          <h3>Validate one skill change on the same start and prefix.</h3>
-          <p>To test whether a revised skill truly improves execution without breaking solved layouts, VeriCaP runs the baseline (<code>grasp &rarr; insert &rarr; close</code>) and single-skill candidate (<code>grasp &rarr; insert&prime; &rarr; close</code>) from the exact same initial state and control prefix, checking two criteria before admission:</p>
+          <p class="eyebrow">SHARED SKILL VALIDATION &amp; CROSS-TASK TRANSFER</p>
+          <h3>Validate one change on the same prefix before promoting to the skill library.</h3>
+          <p>To prove a revised skill or physical parameter truly improves execution without breaking solved tasks, VeriCaP runs baseline and single-change candidate policies from identical initial states and checks two strict admission criteria:</p>
           <div class="recovery-routes">
             <div>
               <span class="route-index">A</span>
-              <h4>Skill activation (trigger &amp; action change)</h4>
-              <p>Confirm the candidate actually triggered and diverged in the issued control vector before attributing any outcome gain—filtering out coincidental replays or uninvoked edits.</p>
+              <h4>Exact prefix &amp; first-fork attribution</h4>
+              <p>Verify bit-identical states and controls up to the first intentional fork tick before crediting any outcome change. In the LIBERO-40 single-variable release study, raising the final wrist target by <strong>+13 mm</strong> forked strictly at placement descent across all 12 paired opportunities.</p>
             </div>
             <div>
               <span class="route-index">B</span>
-              <h4>Task outcomes (recovery &amp; retention)</h4>
-              <p>Measure both rescued failures and retained baseline wins across the full downstream suffix. In the familiar-task paired study, Portfolio B reached <strong>47/50 (94%)</strong> with 4 paired rescues while transparently auditing its single protection loss.</p>
+              <h4>Cross-task rescue &amp; zero-regression retention</h4>
+              <p>Only candidates with verified cross-task rescues, zero regressions, and zero new protection breaches are exported as metric skill parameters. The <strong>+13 mm</strong> parameter jumped bowl placement from <strong>5/12 &rarr; 12/12</strong> (rescuing source Task #10 plus 6 other bowl tasks); on LIBERO-Pro Pos, Portfolio B reached <strong>47/50 (94%)</strong> with 4 paired rescues.</p>
             </div>
           </div>
-          <p class="method-takeaway">Frozen code delivers the speed.<br><em>Independent replay and shared skill validation deliver the trust.</em></p>
+          <p class="method-takeaway">Frozen code delivers the 20 Hz speed.<br><em>Independent replay and paired transfer gating deliver the 99.5% trust.</em></p>
         </div>
       </article>
 
       <div class="rsi-note">
-        <span class="handnote">And on unseen tasks<br>&amp; new benchmarks?</span>
+        <span class="handnote">Scale to 40 tasks<br>&amp; generalize beyond?</span>
         <div>
-          <h3>First-shot authoring &amp; cross-benchmark transfer without target debugging.</h3>
-          <p>On five newly composed unseen LIBERO tasks, isolated open authors write one frozen program per task from a single public initial RGB-D frame and static lint check—achieving <strong>47/50 (94%)</strong> with zero protection violations. Across five Robosuite manipulation tasks—including fixed-wiper cleaning, nut assembly, stacking, and bimanual handover—VeriCaP reaches <strong>45/50 (90%)</strong>.</p>
+          <h3>99.5% across all 40 LIBERO tasks — plus 94% unseen &amp; 90% cross-benchmark transfer.</h3>
+          <p>On the complete 40-task LIBERO benchmark (Long, Goal, Object, Spatial), a single unified freeze (222 files, 146/146 tests) passes <strong>796/800 (99.5%)</strong> unseen layouts with <strong>40/40 tasks qualified</strong> and <strong>0 formal protection breaches</strong>. Beyond familiar tasks, first-shot open authoring reaches <strong>47/50 (94%)</strong> on five newly composed unseen LIBERO tasks with zero target debugging, and <strong>45/50 (90%)</strong> across five Robosuite manipulation tasks including fixed-wiper cleaning and bimanual handover.</p>
         </div>
       </div>
     </section>
@@ -254,40 +256,34 @@
       <div class="section">
         <div class="section-heading">
           <div>
-            <p class="eyebrow">03 / THREE-PANEL EVALUATION</p>
-            <h2>Reliable on familiar.<br><em>Strong on unseen &amp; transfer.</em></h2>
+            <p class="eyebrow">03 / BENCHMARK EVALUATION</p>
+            <h2>99.5% on LIBERO-40.<br><em>Strong on unseen &amp; transfer.</em></h2>
           </div>
-          <p>Full-denominator independent physical pass rates across familiar positions (Pos), unseen task compositions (Task), and Robosuite cross-benchmark transfer.</p>
+          <p>Full-denominator independent physical pass rates across the complete 40-task LIBERO suite (800 unseen layouts), first-shot unseen tasks (50), and Robosuite cross-benchmark transfer (50).</p>
         </div>
 
-        <p class="result-setting"><span class="status-dot"></span> VERICAP · INDEPENDENT REPLAY PASS RATE (50 LAYOUTS PER PANEL)</p>
-        <div class="stats" id="headline-stats"></div>
+        <p class="result-setting"><span class="status-dot"></span> VERICAP · INDEPENDENT REPLAY PASS RATES (ZERO IN-LOOP LLM · 20 HZ FROZEN CODE)</p>
+        <div class="stats stats-4" id="headline-stats"></div>
         <p class="result-note" id="headline-note"></p>
 
-        <div class="online-results">
-          <div>
-            <span class="eyebrow">COMPARED TO ASPIRE</span>
-            <h3>Three-panel comparison against ASPIRE.</h3>
-            <p>ASPIRE &rarr; VeriCaP<br><span>ASPIRE scores pending &middot; VeriCaP verified on 50 layouts / panel</span></p>
-          </div>
-          <div id="vs-aspire-slot-0" class="online-pair"></div>
-          <div id="vs-aspire-slot-1" class="online-pair"></div>
-          <div id="vs-aspire-slot-2" class="online-pair"></div>
-        </div>
+        <!-- Four-Suite LIBERO-40 Breakdown Strip -->
+        <div class="suite-strip" id="suite-strip" aria-label="LIBERO 40-task suite breakdown"></div>
 
-        <!-- Sortable Multi-Tab Leaderboard (InteractVLA exact style) -->
+        <!-- Sortable Multi-Tab Leaderboard -->
         <div class="research-results" id="result-tables" aria-labelledby="table-section-title">
           <div class="table-section-heading">
             <div>
               <p class="eyebrow">THE EXPERIMENTS</p>
               <h3 id="table-section-title">Results, in detail.</h3>
             </div>
-            <p>Inspect full system comparisons and per-task breakdowns.<br>Click any column header or choose a metric to sort.</p>
+            <p>Inspect all 40 LIBERO tasks, suite summaries, system comparisons, and 3-panel breakdowns.<br>Click any column header to sort, or click any LIBERO-40 task to watch its rollout.</p>
           </div>
 
           <div class="result-tabs" id="result-tabs" role="group" aria-label="Choose results table">
-            <button type="button" data-table="overall" aria-pressed="true">Overall Comparison</button>
-            <button type="button" data-table="pos" aria-pressed="false">Pos · Familiar (94%)</button>
+            <button type="button" data-table="libero40" aria-pressed="true">LIBERO 40-Task (99.5%)</button>
+            <button type="button" data-table="suites" aria-pressed="false">Suite Summary</button>
+            <button type="button" data-table="overall" aria-pressed="false">Overall Comparison</button>
+            <button type="button" data-table="pos" aria-pressed="false">Pos · Paired (94%)</button>
             <button type="button" data-table="task" aria-pressed="false">Task · Unseen (94%)</button>
             <button type="button" data-table="cross" aria-pressed="false">Cross-Benchmark (90%)</button>
           </div>
@@ -303,13 +299,14 @@
                 <button id="result-direction" type="button" aria-label="Toggle sort order">&darr;</button>
               </div>
             </div>
+            <div class="table-filter-bar" id="table-filter-bar" hidden></div>
             <div class="results-scroll" role="region" aria-label="Sortable benchmark results" tabindex="0">
               <table id="paper-results-table"></table>
             </div>
             <div class="table-bottom">
               <span id="result-sort-status" aria-live="polite"></span>
               <button type="button" id="result-reset">&#8634; Default order</button>
-              <a href="#demos">Watch rollout videos &#8595;</a>
+              <a href="#matrix">Inspect 800-slot matrix &#8595;</a>
             </div>
           </div>
           <p class="table-protocol" id="result-table-note"></p>
@@ -317,14 +314,55 @@
       </div>
     </section>
 
-    <!-- ======================== 04 / PAIRED RESCUE & PROGRESSION ======================== -->
-    <section class="section" id="diagnostics" aria-labelledby="diag-title">
+    <!-- ======================== 04 / 800-SLOT ACCEPTANCE MATRIX & FAILURE AUDIT ======================== -->
+    <section class="section matrix-section" id="matrix" aria-labelledby="matrix-title">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">04 / PAIRED EVIDENCE &amp; PROGRESSION</p>
-          <h2 id="diag-title">Same seed. <em>Verified rescue.</em></h2>
+          <p class="eyebrow">04 / 800-SLOT FORMAL ACCEPTANCE &amp; FAILURE AUDIT</p>
+          <h2 id="matrix-title">Every single layout,<br><em>audited &amp; transparent.</em></h2>
         </div>
-        <p>Side-by-side replays on identical initial layouts show exactly how targeted, verified mechanisms eliminate insertion timeouts and mid-flight protection loss.</p>
+        <p>Click any cell in the 40 &times; 20 r01 matrix to inspect its exact seed, step count, and independent verdict—or examine all four formal failures directly with dual-camera video evidence.</p>
+      </div>
+
+      <div class="matrix-toolbar">
+        <div class="matrix-filters" id="matrix-filters" role="group" aria-label="Filter 800-slot matrix">
+          <button type="button" data-mfilter="all" aria-pressed="true">All 40 Tasks (796/800)</button>
+          <button type="button" data-mfilter="weak" aria-pressed="false">Only Non-100% Tasks (3 tasks · 4 misses)</button>
+        </div>
+        <div class="matrix-fail-pills" id="matrix-fail-pills" role="group" aria-label="Jump to formal failure case"></div>
+      </div>
+
+      <div class="matrix-layout">
+        <div class="matrix-board-wrap">
+          <div class="matrix-legend">
+            <span><i class="cell-dot pass"></i> Independent Pass (796)</span>
+            <span><i class="cell-dot fail"></i> Formal Failure · 0 Protection Breach (4)</span>
+            <span><i class="cell-dot rep"></i> Featured Dual-View Video Slot</span>
+          </div>
+          <div class="matrix-board" id="matrix-board" role="region" aria-label="40 by 20 acceptance matrix"></div>
+          <p class="matrix-footnote">Pre-registered acceptance threshold: &ge;18/20 per task, &ge;760/800 overall, serial per task with 3rd-failure early stop (0 tasks triggered stop; 0 omitted slots; 0 formal protection breaches). Every failure retained verbatim with zero re-rolling.</p>
+        </div>
+
+        <aside class="matrix-inspector" id="matrix-inspector" aria-live="polite"></aside>
+      </div>
+
+      <div class="audit-ledger-wrap">
+        <div class="audit-ledger-head">
+          <p class="eyebrow">COMPLETE ARCHIVAL ACCOUNTING &amp; INTEGRITY CHECK</p>
+          <p>Pre-freeze validation, historical development protection breaches, and technical interruptions are all logged and preserved verbatim—never filtered or merged into formal scores.</p>
+        </div>
+        <div class="audit-ledger" id="audit-ledger"></div>
+      </div>
+    </section>
+
+    <!-- ======================== 05 / PAIRED RESCUE & CROSS-TASK TRANSFER ======================== -->
+    <section class="section diagnostics-section" id="diagnostics" aria-labelledby="diag-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">05 / PAIRED EVIDENCE &amp; EXPERIENCE TRANSFER</p>
+          <h2 id="diag-title">Same seed. <em>Verified rescue &amp; transfer.</em></h2>
+        </div>
+        <p>Side-by-side replays on identical initial layouts show how a single verified parameter (+13 mm wrist release height) transfers across bowl tasks (5/12 &rarr; 12/12) and how targeted mechanisms eliminate timeouts and drift.</p>
       </div>
 
       <div class="rescue-tabs" id="rescue-tabs" role="group" aria-label="Choose paired rescue case"></div>
@@ -345,31 +383,35 @@
 
       <div class="progression-block">
         <div>
-          <p class="eyebrow">SYSTEM COMPARISON</p>
-          <h3>Three-panel independent pass rate.</h3>
-          <p>Aggregate independent replay pass rates across 150 evaluation layouts (50 Pos + 50 Task + 50 Cross-Benchmark). VeriCaP reaches 92.7% (139/150); baseline scores for LLM-LIBERO, RPent, ASPIRE, and OpenPI &pi;<sub>0.5</sub> will be populated upon final release.</p>
+          <p class="eyebrow">VERIFIED PASS-RATE PROFILE</p>
+          <h3>Across all 950 formal &amp; confirmation layouts.</h3>
+          <p>Independent replay pass rates spanning all four standard LIBERO suites (800 fresh r01 layouts, 99.5% overall, 0 breaches), familiar paired LIBERO-Pro (94.0%), first-shot unseen task compositions (94.0%), and Robosuite cross-benchmark transfer (90.0%).</p>
         </div>
         <div class="bar-chart-panel">
-          <div class="bar-group" id="progression-bars" role="img" aria-label="Overall three-panel pass rate comparison"></div>
+          <div class="bar-group" id="progression-bars" role="img" aria-label="Independent pass rates across all VeriCaP suites"></div>
         </div>
       </div>
     </section>
 
-    <!-- ======================== 05 / MULTI-CAMERA VIDEO EXPLORER ======================== -->
+    <!-- ======================== 06 / MULTI-CAMERA VIDEO EXPLORER ======================== -->
     <section class="explorer" id="demos" aria-labelledby="explorer-title">
       <div class="section">
         <div class="section-heading">
           <div>
-            <p class="eyebrow">05 / WATCH IT WORK</p>
+            <p class="eyebrow">06 / WATCH IT WORK</p>
             <h2 id="explorer-title">The multi-view <em>video explorer.</em></h2>
           </div>
-          <p>Choose a panel. Pick any of the 15 tasks.<br>Inspect synchronized external &amp; wrist rollouts.</p>
+          <p>Choose any of the 7 benchmark suites. Pick any of the 55 tasks.<br>Inspect synchronized 20 Hz external &amp; wrist rollouts.</p>
         </div>
 
-        <div class="suite-tabs" id="suite-tabs" role="group" aria-label="Choose benchmark panel">
-          <button type="button" data-suite="pos" aria-pressed="true">Pos · Familiar <span>94% · 5 tasks</span></button>
-          <button type="button" data-suite="task" aria-pressed="false">Task · Unseen <span>94% · 5 tasks</span></button>
-          <button type="button" data-suite="cross" aria-pressed="false">Cross-Benchmark · Robosuite <span>90% · 5 tasks</span></button>
+        <div class="suite-tabs" id="suite-tabs" role="group" aria-label="Choose benchmark suite">
+          <button type="button" data-suite="l40_long" aria-pressed="true">LIBERO-10 <span>100% · 10</span></button>
+          <button type="button" data-suite="l40_goal" aria-pressed="false">LIBERO-Goal <span>100% · 10</span></button>
+          <button type="button" data-suite="l40_object" aria-pressed="false">LIBERO-Object <span>100% · 10</span></button>
+          <button type="button" data-suite="l40_spatial" aria-pressed="false">LIBERO-Spatial <span>98% · 10</span></button>
+          <button type="button" data-suite="pos" aria-pressed="false">Pos · Paired <span>94% · 5</span></button>
+          <button type="button" data-suite="task" aria-pressed="false">Unseen <span>94% · 5</span></button>
+          <button type="button" data-suite="cross" aria-pressed="false">Robosuite <span>90% · 5</span></button>
         </div>
 
         <div class="explorer-controls">
@@ -406,7 +448,7 @@
         </div>
 
         <div class="browse-heading">
-          <span>TASKS IN <b id="browse-suite">POS · FAMILIAR</b></span>
+          <span>TASKS IN <b id="browse-suite">LIBERO-10 · LONG (100%)</b></span>
           <span id="task-counter"></span>
         </div>
         <div id="task-grid" class="task-grid"></div>
@@ -429,7 +471,7 @@
       <img src="assets/svg/logo.svg" alt="" width="28" height="28">
       <span>Veri<em>CaP</em></span>
     </a>
-    <p>Verifiable Code as Policies for Reliable Robotic Manipulation · Pos 94% · Task 94% · Cross-Benchmark 90%</p>
+    <p>Verifiable Code as Policies for Reliable Robotic Manipulation · LIBERO-40 99.5% (796/800) · Unseen 94% · Cross-Benchmark 90%</p>
     <a href="#top">Back to top &uarr;</a>
   </footer>
 
@@ -444,7 +486,7 @@
 
   <div class="site-toast" id="site-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="data/site-data.js?v=20261217d"></script>
-  <script src="assets/js/app.js?v=20261217d"></script>
+  <script src="data/site-data.js?v=20261217e"></script>
+  <script src="assets/js/app.js?v=20261217e"></script>
 </body>
 </html>

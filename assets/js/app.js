@@ -1,5 +1,5 @@
 /**
- * VeriCaP Project Website — InteractVLA-Style Interactive Application Engine
+ * VeriCaP Project Website — Interactive Application Engine
  * Pure vanilla ES6+, zero external runtime dependencies, works over file:// and HTTP.
  */
 (function () {
@@ -26,6 +26,8 @@
   const prefersReduced =
     window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+  let jumpToExplorerTask = null;
+
   /* --------------------------------------------------------------------------
    * 1. Hero & Dual Live Rollout Previews
    * ------------------------------------------------------------------------ */
@@ -36,7 +38,6 @@
     $("#hero-title").innerHTML = m.heroTitleHtml;
     $("#hero-deck").textContent = m.heroDeck;
 
-    // Wire GitHub & Paper links cleanly (paper link ready to populate in data/site-data.js)
     const toastEl = $("#site-toast");
     let toastTimer = null;
     function showToast(msg) {
@@ -125,8 +126,6 @@
   /* --------------------------------------------------------------------------
    * 2. Showcase Carousel (#showcase)
    * ------------------------------------------------------------------------ */
-  let jumpToExplorerTask = null;
-
   function initShowcase() {
     const sc = DATA.showcase;
     $("#showcase-eyebrow").textContent = sc.eyebrow;
@@ -253,8 +252,9 @@
             <div class="tier-card ${isCurrent ? "active" : ""}" style="opacity:${on ? 1 : 0.45}">
               <small>TIER 0${idx + 1}</small>
               <strong>${esc(st.label.split(" · ")[1])}</strong>
-              <span>Integrated 150: ${esc(st.cdef)}</span>
-              <span>Pos Portfolio B: ${esc(st.dual)}</span>
+              <span>r01 (800): <b>${esc(st.r01)}</b></span>
+              <span>Dev (909): ${esc(st.dev)}</span>
+              <span>3-Panel (150): ${esc(st.cdef)}</span>
             </div>`;
         })
         .join("");
@@ -265,7 +265,7 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 4. Headline Results & Sortable Multi-Tab Leaderboard (#results)
+   * 4. Headline Results, 4-Suite Strip & Sortable Multi-Tab Leaderboard (#results)
    * ------------------------------------------------------------------------ */
   function initResults() {
     const res = DATA.results;
@@ -284,23 +284,44 @@
 
     $("#headline-note").textContent = res.headlineNote;
 
-    res.vsAspirePairs.forEach((pair, idx) => {
-      const el = $(`#vs-aspire-slot-${idx}`);
-      if (el) {
-        const beforeHtml = pair.before
-          ? esc(pair.before)
-          : '<span class="pending-before" title="To be updated">TBD</span>';
-        el.innerHTML = `<span>${esc(pair.label)}</span><p>${beforeHtml} <b>&rarr;</b> <strong>${esc(pair.after)}</strong></p>`;
-      }
-    });
+    const stripEl = $("#suite-strip");
+    if (stripEl && res.suiteStrip) {
+      stripEl.innerHTML =
+        `<div class="suite-strip-intro">
+          <span class="eyebrow">LIBERO 40-TASK BREAKDOWN</span>
+          <h3>Four standard suites, 200 fresh layouts each.</h3>
+          <p>Unified freeze r01 · 0 formal protection breaches · 40/40 tasks qualified</p>
+        </div>` +
+        res.suiteStrip
+          .map(
+            (s) => `
+            <div class="suite-strip-card">
+              <span class="suite-strip-label">${esc(s.label)}</span>
+              <p class="suite-strip-score"><strong>${esc(s.rate)}</strong> <span>${esc(s.score)}</span></p>
+              <small>${esc(s.meta)}</small>
+            </div>`
+          )
+          .join("");
+    }
 
-    let activeTable = "overall";
-    let sortKey = res.tables.overall.defaultSort;
-    let sortDir = "desc";
+    let activeTable = "libero40";
+    let sortKey = res.tables.libero40.defaultSort;
+    let sortDir = res.tables.libero40.defaultDir || "desc";
+    let l40SuiteFilter = "all";
 
     const tabBtns = $$("#result-tabs button");
     const sortSelect = $("#result-sort");
     const dirBtn = $("#result-direction");
+    const filterBar = $("#table-filter-bar");
+
+    const L40_FILTERS = [
+      { key: "all", label: "All 40 Tasks" },
+      { key: "l40_long", label: "LIBERO-10 (10)" },
+      { key: "l40_goal", label: "LIBERO-Goal (10)" },
+      { key: "l40_object", label: "LIBERO-Object (10)" },
+      { key: "l40_spatial", label: "LIBERO-Spatial (10)" },
+      { key: "non100", label: "Non-100% Only (3)" },
+    ];
 
     function syncSortSelect() {
       const cfg = res.tables[activeTable];
@@ -308,6 +329,28 @@
         .filter((c) => c.type === "num")
         .map((c) => `<option value="${esc(c.key)}" ${c.key === sortKey ? "selected" : ""}>${esc(c.label)}</option>`)
         .join("");
+      dirBtn.innerHTML = sortDir === "desc" ? "&darr;" : "&uarr;";
+    }
+
+    function renderFilterBar() {
+      const cfg = res.tables[activeTable];
+      if (!cfg.hasSuiteFilter) {
+        filterBar.hidden = true;
+        filterBar.innerHTML = "";
+        return;
+      }
+      filterBar.hidden = false;
+      filterBar.innerHTML = L40_FILTERS.map(
+        (f) =>
+          `<button type="button" data-sfilter="${esc(f.key)}" aria-pressed="${f.key === l40SuiteFilter}">${esc(f.label)}</button>`
+      ).join("");
+      $$("button", filterBar).forEach((btn) => {
+        btn.addEventListener("click", () => {
+          l40SuiteFilter = btn.dataset.sfilter;
+          renderFilterBar();
+          renderTable();
+        });
+      });
     }
 
     function renderTable() {
@@ -316,7 +359,16 @@
       $("#result-table-scope").textContent = cfg.scope;
       $("#result-table-note").textContent = cfg.protocol;
 
-      const sorted = [...cfg.rows].sort((a, b) => {
+      let sourceRows = cfg.rows;
+      if (cfg.hasSuiteFilter && l40SuiteFilter !== "all") {
+        if (l40SuiteFilter === "non100") {
+          sourceRows = sourceRows.filter((r) => r.rate < 100);
+        } else {
+          sourceRows = sourceRows.filter((r) => r.suiteKey === l40SuiteFilter);
+        }
+      }
+
+      const sorted = [...sourceRows].sort((a, b) => {
         const av = a[sortKey];
         const bv = b[sortKey];
         const aMissing = av === null || av === undefined || av === "";
@@ -331,15 +383,16 @@
       });
 
       const activeCol = cfg.columns.find((c) => c.key === sortKey);
-      $("#result-sort-status").textContent = `Sorted by ${activeCol ? activeCol.label : sortKey} (${sortDir === "desc" ? "high → low" : "low → high"})`;
+      $("#result-sort-status").textContent = `Showing ${sorted.length} rows · Sorted by ${activeCol ? activeCol.label : sortKey} (${sortDir === "desc" ? "high → low" : "low → high"})`;
 
+      const showVideoCol = Boolean(cfg.hasSuiteFilter);
       const head = `<thead><tr><th class="rank-col">#</th>${cfg.columns
         .map((col) => {
           const isSorted = col.key === sortKey;
           const arrow = isSorted ? (sortDir === "desc" ? " ↓" : " ↑") : "";
           return `<th class="${col.type === "num" ? "numeric" : ""} ${isSorted ? "sorted-col" : ""}" data-col="${esc(col.key)}">${esc(col.label)}${arrow}</th>`;
         })
-        .join("")}</tr></thead>`;
+        .join("")}${showVideoCol ? '<th class="numeric">Video</th>' : ""}</tr></thead>`;
 
       const body = `<tbody>${sorted
         .map((row, i) => {
@@ -347,27 +400,37 @@
             row[sortKey] === null || row[sortKey] === undefined || row[sortKey] === ""
               ? "&mdash;"
               : String(i + 1);
+          const isWeak = cfg.hasSuiteFilter && row.rate < 100;
           return `
-          <tr class="${row.isOurs ? "ours-row" : ""}">
+          <tr class="${row.isOurs ? "ours-row" : ""} ${isWeak ? "weak-row" : ""}">
             <td class="rank-col">${rankCell}</td>
             ${cfg.columns
               .map((col) => {
                 const val = row[col.key];
                 const isSorted = col.key === sortKey;
                 if (col.key === "method") {
-                  return `<td class="name-col">${esc(val)}${row.isOurs ? '<span class="ours-badge">OURS</span>' : ""}</td>`;
+                  return `<td class="name-col" title="${esc(row.fullTask || val)}">${esc(val)}${row.isOurs ? '<span class="ours-badge">OURS</span>' : ""}</td>`;
                 }
                 if (col.type === "num") {
                   if (val === null || val === undefined) {
                     return `<td class="numeric pending-val ${isSorted ? "sorted-col" : ""}" title="To be updated">&mdash;</td>`;
                   }
                   const suffix = col.suffix !== undefined ? col.suffix : "%";
-                  const formatted = suffix === "%" ? `${Number(val).toFixed(1)}%` : Number(val).toLocaleString();
+                  const formatted =
+                    col.key === "idx"
+                      ? `#${String(val).padStart(2, "0")}`
+                      : suffix === "%"
+                        ? `${Number(val).toFixed(1)}%`
+                        : Number(val).toLocaleString();
                   return `<td class="numeric ${isSorted ? "sorted-col" : ""}">${formatted}</td>`;
                 }
                 return `<td>${esc(val)}</td>`;
               })
-              .join("")}
+              .join("")}${
+            showVideoCol
+              ? `<td class="numeric"><button type="button" class="table-watch-btn" data-watch-task="${esc(row.taskId)}">Watch &#8599;</button></td>`
+              : ""
+          }
           </tr>`;
         })
         .join("")}</tbody>`;
@@ -381,11 +444,16 @@
           if (sortKey === k) sortDir = sortDir === "desc" ? "asc" : "desc";
           else {
             sortKey = k;
-            sortDir = "desc";
+            sortDir = k === "idx" ? "asc" : "desc";
           }
-          dirBtn.innerHTML = sortDir === "desc" ? "&darr;" : "&uarr;";
           syncSortSelect();
           renderTable();
+        });
+      });
+
+      $$("[data-watch-task]", tableEl).forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (jumpToExplorerTask) jumpToExplorerTask(btn.dataset.watchTask);
         });
       });
     }
@@ -394,10 +462,11 @@
       btn.addEventListener("click", () => {
         activeTable = btn.dataset.table;
         sortKey = res.tables[activeTable].defaultSort;
-        sortDir = "desc";
-        dirBtn.innerHTML = "&darr;";
+        sortDir = res.tables[activeTable].defaultDir || "desc";
+        l40SuiteFilter = "all";
         tabBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
         syncSortSelect();
+        renderFilterBar();
         renderTable();
       });
     });
@@ -415,18 +484,253 @@
 
     $("#result-reset").addEventListener("click", () => {
       sortKey = res.tables[activeTable].defaultSort;
-      sortDir = "desc";
-      dirBtn.innerHTML = "&darr;";
+      sortDir = res.tables[activeTable].defaultDir || "desc";
+      l40SuiteFilter = "all";
       syncSortSelect();
+      renderFilterBar();
       renderTable();
     });
 
     syncSortSelect();
+    renderFilterBar();
     renderTable();
   }
 
   /* --------------------------------------------------------------------------
-   * 5. Paired Same-Seed Rescue Diagnostics & Progression Bars (#diagnostics)
+   * 5. Interactive 800-Slot Acceptance Matrix & Failure Audit (#matrix)
+   * ------------------------------------------------------------------------ */
+  function initMatrix() {
+    const mx = DATA.libero40Matrix;
+    if (!mx) return;
+
+    const boardEl = $("#matrix-board");
+    const inspEl = $("#matrix-inspector");
+    const failPillsEl = $("#matrix-fail-pills");
+    const filterBtns = $$("#matrix-filters button");
+    const ledgerEl = $("#audit-ledger");
+
+    let filterMode = "all"; // "all" | "weak"
+    let selectedTaskIdx = 34;
+    let selectedSlot = 1; // Default to formal failure 34/1 so visitors immediately inspect transparent failure evidence
+    let camMode = "ext"; // "ext" | "wrist"
+
+    // Populate quick failure pills
+    const failKeys = ["34-1", "36-9", "36-12", "38-2"];
+    failPillsEl.innerHTML =
+      '<span class="fail-pills-label">4 FORMAL MISSES:</span>' +
+      failKeys
+        .map((fk) => {
+          const f = mx.failures[fk];
+          const shortTag = f.taskIdx === 38 ? "Identity Abort" : "Reset Eject";
+          return `<button type="button" data-fail-key="${esc(fk)}">#${f.taskIdx} / Slot ${f.slot} · ${esc(shortTag)}</button>`;
+        })
+        .join("");
+
+    // Render audit accounting ledger
+    ledgerEl.innerHTML = mx.auditLedger
+      .map(
+        (item) => `
+        <article class="ledger-card">
+          <small>${esc(item.k)}</small>
+          <strong>${esc(item.v)}</strong>
+          <span>${esc(item.sub)}</span>
+        </article>`
+      )
+      .join("");
+
+    function renderBoard() {
+      const grouped = mx.suites
+        .map((s) => {
+          const rows = mx.tasks.filter(
+            (t) => t.suiteKey === s.key && (filterMode === "all" || t.passed < 20)
+          );
+          if (!rows.length) return "";
+          const rowsHtml = rows
+            .map((t) => {
+              const cells = t.slots
+                .map(([slot, seed, passed, steps]) => {
+                  const isActive = t.idx === selectedTaskIdx && slot === selectedSlot;
+                  const isRep = slot === t.repSlot && passed === 1;
+                  const cls = [
+                    "mcell",
+                    passed ? "pass" : "fail",
+                    isRep ? "rep" : "",
+                    isActive ? "active" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
+                  const title = `Task #${String(t.idx).padStart(2, "0")} · Slot ${slot} · Seed ${seed} · ${passed ? "PASS" : "FAIL"} (${steps} steps)`;
+                  return `<button type="button" class="${cls}" data-tidx="${t.idx}" data-slot="${slot}" title="${esc(title)}" aria-label="${esc(title)}">${slot}</button>`;
+                })
+                .join("");
+              return `
+                <div class="mrow ${t.passed < 20 ? "is-weak" : ""}">
+                  <span class="m-id">#${String(t.idx).padStart(2, "0")}</span>
+                  <button type="button" class="m-name" data-tidx="${t.idx}" data-slot="${t.repSlot}" title="${esc(t.title)}">${esc(t.shortTitle)}</button>
+                  <b class="m-score">${t.passed}/20</b>
+                  <div class="m-cells">${cells}</div>
+                </div>`;
+            })
+            .join("");
+
+          return `
+            <div class="mgroup">
+              <div class="mgroup-head">
+                <h4>${esc(s.label)}</h4>
+                <span>${esc(s.score)}</span>
+              </div>
+              ${rowsHtml}
+            </div>`;
+        })
+        .join("");
+
+      boardEl.innerHTML = grouped;
+
+      $$("[data-tidx]", boardEl).forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectedTaskIdx = Number(btn.dataset.tidx);
+          selectedSlot = Number(btn.dataset.slot);
+          renderBoard();
+          renderInspector();
+        });
+      });
+
+      const activeFailKey = `${selectedTaskIdx}-${selectedSlot}`;
+      $$("button[data-fail-key]", failPillsEl).forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.failKey === activeFailKey));
+      });
+    }
+
+    function renderInspector() {
+      const task = mx.tasks[selectedTaskIdx];
+      const slotRec = task.slots[selectedSlot];
+      const [slot, seed, passed, steps] = slotRec;
+      const failKey = `${selectedTaskIdx}-${selectedSlot}`;
+      const failInfo = mx.failures[failKey];
+
+      const videoSrc = failInfo
+        ? camMode === "wrist"
+          ? failInfo.wristVideo
+          : failInfo.extVideo
+        : camMode === "wrist"
+          ? task.wristVideo
+          : task.extVideo;
+      const posterSrc = failInfo ? failInfo.thumb : task.thumb;
+
+      const isFeaturedSlot = failInfo || selectedSlot === task.repSlot;
+      const videoCaption = failInfo
+        ? `Exact archived r01 recording · Task #${selectedTaskIdx} Slot ${selectedSlot} (${steps} steps · ${(steps / 20).toFixed(2)} s)`
+        : isFeaturedSlot
+          ? `Exact archived r01 recording · Task #${selectedTaskIdx} Slot ${selectedSlot} (${steps} steps · ${(steps / 20).toFixed(1)} s)`
+          : `Representative r01 passing video (Slot ${task.repSlot}) · Selected Slot ${selectedSlot} independently passed in ${steps} steps (${(steps / 20).toFixed(1)} s)`;
+
+      inspEl.innerHTML = `
+        <div class="insp-top">
+          <span class="insp-slot">TASK #${String(task.idx).padStart(2, "0")} · SLOT ${selectedSlot} / 19</span>
+          <span class="insp-badge ${passed ? "pass" : "fail"}">${passed ? "&#10003; PASS · 0 BREACH" : "&#10005; FAIL · 0 BREACH"}</span>
+        </div>
+        <h3>${esc(failInfo ? failInfo.title : task.shortTitle)}</h3>
+        <p class="insp-lang">${esc(task.title)}</p>
+
+        <div class="insp-cam-switch" role="group" aria-label="Switch camera view">
+          <button type="button" data-cam="ext" aria-pressed="${camMode === "ext"}">External (agentview)</button>
+          <button type="button" data-cam="wrist" aria-pressed="${camMode === "wrist"}">Wrist (eye_in_hand)</button>
+        </div>
+
+        <div class="insp-video-wrap">
+          <video id="insp-video" src="${esc(videoSrc)}" poster="${esc(posterSrc)}" muted loop playsinline controls ${prefersReduced ? "" : "autoplay"} preload="metadata"></video>
+        </div>
+        <p class="insp-vcap">${esc(videoCaption)}</p>
+
+        <div class="insp-facts">
+          <div><small>SUITE / SCOPE</small><strong>${esc(task.scope)}</strong></div>
+          <div><small>SEED</small><strong>${esc(seed)}</strong></div>
+          <div><small>REPLAYED STEPS</small><strong>${steps.toLocaleString()} (+10 settle)</strong></div>
+          <div><small>TASK r01 / GATE</small><strong>${task.passed}/20 · ${task.gatePassed}/10</strong></div>
+        </div>
+
+        ${
+          failInfo
+            ? `<div class="insp-diagnosis fail-box">
+                <small>${esc(failInfo.category.toUpperCase())}</small>
+                <ul>
+                  <li><b>Tick 0 elevation:</b> ${esc(failInfo.initZ)}</li>
+                  <li><b>Tick 0 kinematics:</b> ${esc(failInfo.initSpeed)}</li>
+                  <li><b>Tick 5 state:</b> ${esc(failInfo.tick5Z)}</li>
+                </ul>
+                <p>${esc(failInfo.diagnosis)}</p>
+              </div>`
+            : `<div class="insp-diagnosis pass-box">
+                <small>INDEPENDENT REPLAY VERDICT</small>
+                <p>Native goal satisfied at stop and across all 10 zero-delta settling ticks, target object cleanly released with &ge;50% direct support on the registered surface, and 0 protection breaches across all 800 r01 slots.</p>
+              </div>`
+        }
+
+        <div class="insp-actions">
+          <button type="button" id="insp-open-explorer">Open dual-view in Explorer &#8595;</button>
+        </div>
+      `;
+
+      $$("[data-cam]", inspEl).forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const prevVid = $("#insp-video", inspEl);
+          const prevTime = prevVid ? prevVid.currentTime : 0;
+          const wasPaused = prevVid ? prevVid.paused : false;
+          camMode = btn.dataset.cam;
+          renderInspector();
+          const newVid = $("#insp-video", inspEl);
+          if (newVid) {
+            newVid.addEventListener(
+              "loadedmetadata",
+              () => {
+                if (prevTime > 0 && prevTime < (newVid.duration || Infinity)) {
+                  newVid.currentTime = prevTime;
+                }
+                if (!wasPaused) newVid.play().catch(() => {});
+              },
+              { once: true }
+            );
+          }
+        });
+      });
+
+      const openBtn = $("#insp-open-explorer", inspEl);
+      if (openBtn) {
+        openBtn.addEventListener("click", () => {
+          if (jumpToExplorerTask) jumpToExplorerTask(task.id);
+        });
+      }
+    }
+
+    filterBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        filterMode = btn.dataset.mfilter;
+        filterBtns.forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        if (filterMode === "weak" && mx.tasks[selectedTaskIdx].passed === 20) {
+          selectedTaskIdx = 34;
+          selectedSlot = 1;
+        }
+        renderBoard();
+        renderInspector();
+      });
+    });
+
+    $$("button[data-fail-key]", failPillsEl).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [ti, sl] = btn.dataset.failKey.split("-").map(Number);
+        selectedTaskIdx = ti;
+        selectedSlot = sl;
+        renderBoard();
+        renderInspector();
+      });
+    });
+
+    renderBoard();
+    renderInspector();
+  }
+
+  /* --------------------------------------------------------------------------
+   * 6. Paired Same-Seed Rescue Diagnostics & Pass-Rate Profile (#diagnostics)
    * ------------------------------------------------------------------------ */
   function initDiagnostics() {
     const pairs = DATA.pairedRescues;
@@ -497,17 +801,18 @@
       });
     });
 
-    // Progression horizontal bar chart
     $("#progression-bars").innerHTML = DATA.progressionBars
       .map((b) => {
         const isPending = b.value === null || b.value === undefined;
         const width = isPending ? 0 : Math.max(2, b.value);
-        const valText = isPending ? "TBD" : `${b.value.toFixed(1)}%`;
+        const valText = isPending
+          ? "TBD"
+          : `${b.value.toFixed(1)}%${b.detail ? ` (${b.detail})` : ""}`;
         return `
-        <div class="bar-row ${b.ours ? "ours" : ""} ${isPending ? "pending" : ""}">
+        <div class="bar-row bar-row-wide ${b.ours ? "ours" : ""} ${isPending ? "pending" : ""}">
           <span>${esc(b.label)}</span>
           <div class="bar-track"><div class="bar-fill" style="width:${width}%"></div></div>
-          <span class="bar-val">${valText}</span>
+          <span class="bar-val">${esc(valText)}</span>
         </div>`;
       })
       .join("");
@@ -516,17 +821,21 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 6. Multi-Camera Video Explorer (#demos)
+   * 7. Multi-Camera Video Explorer (#demos) — 55 Tasks across 7 Suites
    * ------------------------------------------------------------------------ */
   function initVideoExplorer() {
     const suiteNames = {
-      pos: "POS · FAMILIAR (94%)",
-      task: "TASK · UNSEEN (94%)",
-      cross: "CROSS-BENCHMARK · ROBOSUITE (90%)"
+      l40_long: "LIBERO-10 · LONG (100% · 200/200)",
+      l40_goal: "LIBERO-GOAL (100% · 200/200)",
+      l40_object: "LIBERO-OBJECT (100% · 200/200)",
+      l40_spatial: "LIBERO-SPATIAL (98% · 196/200)",
+      pos: "POS · PAIRED LIBERO-PRO (94% · 47/50)",
+      task: "TASK · UNSEEN FIRST-SHOT (94% · 47/50)",
+      cross: "CROSS-BENCHMARK · ROBOSUITE (90% · 45/50)",
     };
 
-    let activeSuite = "pos";
-    let activeTaskId = DATA.tasks.find((t) => t.suite === "pos").id;
+    let activeSuite = "l40_long";
+    let activeTaskId = DATA.tasks.find((t) => t.suite === activeSuite).id;
     let playbackRate = 1;
 
     const suiteBtns = $$("#suite-tabs button");
@@ -562,9 +871,9 @@
       playersWrap.className = task.cameras.length >= 3 ? "players triple" : "players";
       playersWrap.innerHTML = task.cameras
         .map(
-          (cam) => `
+          (cam, camIdx) => `
           <figure class="video-card">
-            <video src="${esc(cam.src)}" poster="${esc(task.thumb)}" muted loop playsinline controls preload="metadata" aria-label="${esc(task.title)} — ${esc(cam.name)}"></video>
+            <video src="${esc(cam.src)}" ${camIdx === 0 ? `poster="${esc(task.thumb)}"` : ""} muted loop playsinline controls preload="metadata" aria-label="${esc(task.title)} — ${esc(cam.name)}"></video>
             <figcaption>
               <strong>${esc(cam.name)}</strong>
               <span>${esc(cam.tag)}</span>
@@ -579,7 +888,7 @@
       playAllBtn.textContent = "▶ Play synced";
       $("#playback-note").textContent = `${task.cameras.length} synchronized camera streams · 20 Hz`;
 
-      $("#browse-suite").textContent = suiteNames[activeSuite];
+      $("#browse-suite").textContent = suiteNames[activeSuite] || activeSuite;
       const idx = list.findIndex((t) => t.id === activeTaskId);
       $("#task-counter").textContent = `Task ${idx + 1} of ${list.length}`;
 
@@ -587,7 +896,7 @@
         .map(
           (t) => `
           <button type="button" class="task-card" data-task-id="${esc(t.id)}" aria-pressed="${t.id === activeTaskId}">
-            <img src="${esc(t.thumb)}" alt="${esc(t.shortTitle)} preview frame" loading="lazy">
+            <img src="${esc(t.thumb)}" alt="${esc(t.shortTitle)} preview frame">
             <span>${esc(t.shortTitle)}<small>${esc(t.passRate)}</small></span>
           </button>`
         )
@@ -656,7 +965,6 @@
       });
     });
 
-    // Expose jump hook for Showcase cards
     jumpToExplorerTask = (taskId) => {
       const found = DATA.tasks.find((t) => t.id === taskId);
       if (!found) return;
@@ -670,7 +978,7 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 7. Citation, Lightbox & Active Nav Highlighting
+   * 8. Citation, Lightbox & Active Nav Highlighting
    * ------------------------------------------------------------------------ */
   function initCitationAndChrome() {
     $("#bibtex").textContent = DATA.citation;
@@ -696,7 +1004,6 @@
       }
     });
 
-    // Lightbox
     const lb = $("#lightbox");
     const lbImg = $("#lightbox-img");
     const lbCap = $("#lightbox-caption");
@@ -729,7 +1036,6 @@
       if (e.key === "Escape" && !lb.hidden) closeLightbox();
     });
 
-    // Active section highlight in sticky navbar
     const navLinks = $$(".nav-links a[href^='#']");
     if ("IntersectionObserver" in window && navLinks.length) {
       const linkMap = new Map(
@@ -760,6 +1066,7 @@
   initShowcase();
   initAuditSlider();
   initResults();
+  initMatrix();
   initDiagnostics();
   initVideoExplorer();
   initCitationAndChrome();

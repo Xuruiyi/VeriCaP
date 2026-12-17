@@ -216,3 +216,25 @@ def learn_entry(old, new):
     return dict(
         enabled=bool(rescues) and preserved, affected=affected, rescues=rescues, preserved=preserved
     )
+
+
+def transfer_switch(target, source, segment, pairs, *, expected):
+    """Learn one phase on an independent task. Incomplete or harmful arms cannot enable it."""
+    if target == source or not pairs or len(set(expected)) != len(expected):
+        raise ValueError("distinct source task and registered keys required")
+    changed, wins, losses = [], [], []
+    for key, (old, new) in zip(expected[:len(pairs)], pairs, strict=True):
+        if any((r["task"], r["seed"]) != (source, key) or verdict(r) is None for r in (old, new)):
+            raise ValueError("unmatched training evidence")
+        affected = (entry_effect(old, new) if segment == "entry"
+                    else segment_effect(old, new, segment))
+        if affected:
+            changed.append(key)
+        if not valid_successor(old, new):
+            losses.append(key)
+        if not verdict(old) and verdict(new):
+            wins.append(key)
+    complete = len(pairs) == len(expected)
+    return dict(source=source, segment=segment, complete=complete, changed=changed,
+                rescues=wins, vetoes=losses,
+                enabled=complete and not losses and bool(wins) and set(wins) <= set(changed))

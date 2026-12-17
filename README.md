@@ -5,22 +5,27 @@
 [![Project Website](https://img.shields.io/badge/Project-Website-008e89?style=flat-square)](https://xuruiyi.github.io/VeriCaP/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](LICENSE)
 
-VeriCaP turns synthesized robot programs into physically verifiable policies. Built on top of [NVIDIA ASPIRE](https://github.com/NVlabs/ASPIRE), VeriCaP separates **program development** (authoring code from public RGB-D observations, robot state, prior skills, and failure traces), **frozen 20 Hz execution** (recording exact issued controls with zero in-loop LLM calls), **independent physics replay** (verifying goal stability at stop and +10 steps, object release and support, and continuous protection of required relations), and **shared skill validation** (comparing single-skill revisions from the same start and prefix).
+VeriCaP turns synthesized robot programs into physically verifiable policies. Built on top of [NVIDIA ASPIRE](https://github.com/NVlabs/ASPIRE), VeriCaP separates **program development** (authoring code from public RGB-D observations, robot state, prior skills, and failure traces), **frozen 20 Hz execution** (recording exact issued controls with zero in-loop LLM calls), **independent physics replay** (verifying goal stability at stop and +10 steps, clean object release and ≥50% direct surface support, and continuous protection of required relations), and **shared skill validation & transfer** (comparing single-change revisions from identical starts and prefixes before promoting verified parameters).
 
-Visit the interactive project website for architecture diagrams, paired same-seed rescue comparisons, and synchronized multi-camera rollout videos across all 15 tasks:
+Visit the interactive project website for architecture diagrams, the interactive **800-slot LIBERO-40 acceptance matrix & failure audit**, paired same-seed rescue/transfer comparisons, and synchronized multi-camera rollout videos across all **55 tasks**:
 **https://xuruiyi.github.io/VeriCaP/**
 
 ---
 
 ## Evaluation Summary
 
-Every score below is an independent replay-verified physical pass rate across 50 held-out layouts per panel (5 tasks × 10 layouts, public RGB-D observations only, zero in-episode LLM queries):
+Every score below is a full-denominator independent replay-verified physical pass rate (public RGB-D observations only, frozen 20 Hz execution, zero in-episode LLM queries):
 
-| Evaluation Panel | Independent Pass Rate | Layouts | Details |
-| --- | ---: | ---: | --- |
-| **Pos (Familiar)** | **94%** | 47 / 50 | Familiar LIBERO-Pro tasks under novel object positions ([paired breakdown](results/familiar/README.md)) |
-| **Task (Unseen)** | **94%** | 47 / 50 | First-shot open authoring on 5 newly composed LIBERO tasks ([panel breakdown](results/cdef7db/README.md)) |
-| **Cross-Benchmark** | **90%** | 45 / 50 | Multi-task transfer to 5 Robosuite tasks including bimanual handover ([panel breakdown](results/cdef7db/README.md)) |
+| Evaluation Benchmark | Independent Pass Rate | Layouts | Protection Breaches | Details |
+| --- | ---: | ---: | ---: | --- |
+| **LIBERO 40-Task Suite (`r01`)** | **99.5%** | **796 / 800** | **0** | All 40 standard LIBERO tasks × 20 unseen layouts; 40/40 qualified ([full report](results/libero40/README.md)) |
+| &nbsp;&nbsp;↳ LIBERO-10 (Long) | **100.0%** | 200 / 200 | 0 | 10 long-horizon multi-step tasks × 20 layouts |
+| &nbsp;&nbsp;↳ LIBERO-Goal | **100.0%** | 200 / 200 | 0 | 10 goal-conditioned tasks × 20 layouts |
+| &nbsp;&nbsp;↳ LIBERO-Object | **100.0%** | 200 / 200 | 0 | 10 cluttered object tasks × 20 layouts |
+| &nbsp;&nbsp;↳ LIBERO-Spatial | **98.0%** | 196 / 200 | 0 | 10 spatial bowl tasks × 20 layouts (3 reset-eject + 1 conservative abort) |
+| **Pos · Paired (LIBERO-Pro)** | **94.0%** | 47 / 50 | 1 | 5 familiar LIBERO-Pro tasks under novel positions ([paired breakdown](results/familiar/README.md)) |
+| **Task · Unseen (First-Shot)** | **94.0%** | 47 / 50 | 0 | 5 newly composed unseen LIBERO tasks, zero target debugging ([panel breakdown](results/cdef7db/README.md)) |
+| **Cross-Benchmark (Robosuite)** | **90.0%** | 45 / 50 | 1 | 5 Robosuite tasks including fixed-wiper cleaning & bimanual handover ([panel breakdown](results/cdef7db/README.md)) |
 
 ---
 
@@ -28,7 +33,7 @@ Every score below is an independent replay-verified physical pass rate across 50
 
 ### 1. Offline Result Verification (No GPU Required)
 
-Verify the archived per-slot evaluation tables, program SHA-256 manifests, and independent pass-rate summaries with Python 3.10+:
+Verify all archived per-slot evaluation tables, LIBERO-40 acceptance ledgers (800 formal `r01` slots + 13 validation panels), program SHA-256 manifests, and independent pass-rate counts with Python 3.10+:
 
 ```bash
 git clone https://github.com/Xuruiyi/VeriCaP.git
@@ -50,13 +55,13 @@ Before running simulation rollouts or replay verification, configure your enviro
 
 ```text
 VeriCaP/
-├── src/cap_harness/      # Core VeriCaP runtime, tool calibration, adapters, and independent replay verifier
+├── src/cap_harness/      # Core VeriCaP runtime, tool calibration, LIBERO-40 skills, and independent replay verifier
 ├── configs/              # Environment, validation, and VeriCaP task configurations
 ├── docs/                 # Setup guides, API reference, and VeriCaP verification documentation
 ├── examples/             # Public skill libraries and task program examples
-├── results/              # Offline verifiable evaluation tables, manifests, frozen programs, and recount.py
-├── scripts/              # Simulation, authoring, replay verification, and service bootstrap scripts
-├── tests/                # Unit and contract test suite
+├── results/              # Offline verifiable evaluation tables (LIBERO-40, Pos, Unseen, Cross), manifests, and recount.py
+├── scripts/              # Simulation, authoring, LIBERO-40 acceptance/freeze/audit, and service bootstrap scripts
+├── tests/                # Unit and contract test suite (including 146 dedicated LIBERO-40 tests)
 └── third_party/          # Pinned third-party Git submodules (see .gitmodules)
 ```
 
@@ -69,7 +74,7 @@ VeriCaP/
   title  = {VeriCaP: Verifiable Code as Policies for Reliable Robotic Manipulation},
   author = {Chongqing University},
   year   = {2026},
-  note   = {Evaluated on LIBERO-Pro (Pos 94%, Task 94%) and Robosuite (Cross-Benchmark 90%)}
+  note   = {Evaluated on LIBERO 40-Task Suite (99.5%, 796/800, 0 breaches), Unseen Tasks (94%), and Robosuite Cross-Benchmark (90%)}
 }
 ```
 

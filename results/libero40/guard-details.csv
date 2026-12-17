@@ -1,0 +1,10 @@
+phase,batch,index,slot,guard,first_lost,start,max_abs_arm_control_to_loss,translation_mm,tilt_deg,initial_speed_m_s,initial_spin_rad_s,path
+dev,bowls10,34,11,preserve_akita_black_bowl_2,181,0,1,21.1241,0.858,7e-06,0.0,dev/bowls10/34/0011
+validation,v07Bowls,38,4,preserve_akita_black_bowl_2,4,0,7.463996e-13,7.9251,16.3095,0.033131,1.238726,validation/v07Bowls/38/0004
+validation,v07Bowls,38,7,preserve_akita_black_bowl_2,2,0,3.383384e-13,6.9784,15.1014,0.179038,4.501653,validation/v07Bowls/38/0007
+validation,v11Bowls,38,8,preserve_akita_black_bowl_2,3,0,5.571325e-13,8.3101,17.4447,0.044478,1.622399,validation/v11Bowls/38/0008
+dev,bowls22,38,53,preserve_akita_black_bowl_2,4,0,7.463996e-13,6.8157,16.9158,0.025314,1.118295,dev/bowls22/38/0053
+dev,bowls25,38,67,preserve_akita_black_bowl_2,1,0,0,139.1469,0.1366,2.655549,0.045732,dev/bowls25/38/0067
+dev,bowls28,34,75,preserve_akita_black_bowl_2,6,0,7.448531e-13,29.3222,10.8309,0.021228,0.366291,dev/bowls28/34/0075
+validation,v12Bowls,38,9,preserve_akita_black_bowl_2,3,0,5.571325e-13,17.7823,21.3766,0.089168,1.86267,validation/v12Bowls/38/0009
+dev,bowls30,38,81,preserve_akita_black_bowl_2,1,0,0,157.2447,0.1401,3.088123,0.048699,dev/bowls30/38/0081

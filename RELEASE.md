@@ -1,14 +1,18 @@
 # Release Scope & Upstream Attribution
 
-This repository contains the public VeriCaP source code, unit tests, documentation, and offline-verifiable simulation confirmation results corresponding to the [VeriCaP project website](https://xuruiyi.github.io/VeriCaP/).
+This repository contains the public VeriCaP source code, unit tests, documentation, and offline-verifiable simulation evaluation records corresponding to the [VeriCaP project website](https://xuruiyi.github.io/VeriCaP/).
 
 ## Included Artifacts
 
-- **Core framework (`src/cap_harness/`)**: Public RGB-D execution harness, tool-frame calibration, three-valued public relation checks, independent physics replay evaluator, and paired skill-validation utilities.
-- **Offline verifiable results (`results/`)**: Per-slot CSV ledgers, program SHA-256 manifests, frozen open programs, and `results/recount.py` for zero-GPU integrity verification across the familiar paired study (`results/familiar/`, 47/50 = 94%) and the three-panel confirmation (`results/cdef7db/`, Unseen Task 47/50 = 94%, Cross-Benchmark 45/50 = 90%).
+- **Core framework & LIBERO-40 skill library (`src/cap_harness/`)**: Public RGB-D execution harness, tool-frame calibration, three-valued public relation checks, independent physics replay evaluator (`common_replay.py`, `evaluators/libero40.py`), paired skill-validation and transfer utilities, and the unified frozen 40-task LIBERO skill modules (`src/cap_harness/vericap/libero40/`).
+- **Offline verifiable results (`results/`)**:
+  - **LIBERO 40-Task Acceptance (`results/libero40/`)**: All 40 task definitions, 800 formal `r01` acceptance slots (**796 / 800 = 99.5%**, 40/40 tasks qualified, 0 formal protection breaches), 13 validation panels (pre-freeze admission gate **398 / 400**), full historical protection breach & development interruption ledgers, single-variable `+13 mm` transfer evidence (`transfer.json`), and standalone zero-GPU verifier `results/libero40/recount.py`.
+  - **Three-Panel & Paired Confirmation (`results/familiar/`, `results/cdef7db/`)**: Per-slot CSV ledgers, program SHA-256 manifests, frozen open programs, and unified root verifier `results/recount.py` covering Pos Familiar Paired (`47/50 = 94%`), Unseen Task First-Shot (`47/50 = 94%`), and Cross-Benchmark Robosuite (`45/50 = 90%`).
+- **Execution, freeze & diagnostic scripts (`scripts/`)**: Reproducible entrypoints for LIBERO-40 execution, layout deduplication, dependency auditing, unified freezing, paired transfer verification, contact-control panels, and passive physics contact benches.
+- **Unit & contract test suite (`tests/`)**: Includes 146 dedicated LIBERO-40 tests (`tests/test_libero40_*.py`) and 17 contact-control panel tests (`tests/test_contact_panel.py`).
 - **Pinned dependencies (`.gitmodules`, `configs/dependency-lock.json`)**: Six external third-party repositories pinned as Git submodules under `third_party/`.
 
-Full raw trajectory recordings, simulator checkpoints, and multi-camera raw archives are omitted to keep the repository lightweight; curated multi-view rollout videos for all 15 tasks are available on the [project website](https://xuruiyi.github.io/VeriCaP/#demos).
+Full multi-gigabyte raw trajectory archives, private layout dumps, local workstation logs, and raw 6,090-clip multi-camera archives are omitted to keep the repository lightweight; curated synchronized multi-view rollout videos across all **55 tasks** (all 40 LIBERO-40 tasks, all 4 formal failures, paired rescues, plus 15 three-panel tasks) are hosted on the [project website](https://xuruiyi.github.io/VeriCaP/#demos).
 
 ## Upstream Attribution
 

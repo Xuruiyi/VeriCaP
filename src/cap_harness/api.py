@@ -1462,6 +1462,7 @@ class CapApi:
         arm: str = "primary",
         stall_steps: int | None = None,
         track_path: bool = False,
+        descent_limit: tuple[float, float] | None = None,
     ) -> ExecutionResult:
         arm = self._resolve_arm(arm)
         validation = self._motion_options(tolerance, max_steps)
@@ -1504,6 +1505,15 @@ class CapApi:
         if type(track_path) is not bool or (track_path and self._embodiment not in {"libero", "robosuite"}):
             return ExecutionResult(ok=False, steps_executed=0, error=ApiError(
                 ErrorCode.INVALID_REQUEST, "track_path requires a supported simulation embodiment"))
+        if descent_limit is not None and not (
+            self._embodiment in {"libero", "robosuite"}
+            and isinstance(descent_limit, (tuple, list)) and len(descent_limit) == 2
+            and all(type(v) in (int, float) and np.isfinite(v) for v in descent_limit)
+            and 0 < descent_limit[1] <= .05 and arm in initial_state.end_effector_poses
+        ):
+            return ExecutionResult(ok=False, steps_executed=0, error=ApiError(
+                ErrorCode.INVALID_REQUEST, "expected a finite wrist height and lead in (0, 0.05]"))
+        limited = False
         window_start = initial_state.joint_positions[arm]
         window_excursion = 0.0
         deferred = getattr(self._adapter, "defer_images", False) is True
@@ -1517,6 +1527,11 @@ class CapApi:
             state = self.get_robot_state()
             gripper_target = self._commanded_gripper_position(state, arm)
             reference = bounded_reference(state.joint_positions[arm], goal) if track_path else goal
+            if descent_limit is not None:
+                height_m, lead_rad = descent_limit
+                limited |= bool(state.end_effector_poses[arm].position[2] <= height_m)
+                if limited:
+                    reference = bounded_reference(state.joint_positions[arm], goal, lead_rad)
             action = RobotAction(
                 arms={arm: ArmCommand(mode="joint_position", target=reference,
                                       gripper_position=gripper_target, embodiment=self._embodiment)}

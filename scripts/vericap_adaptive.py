@@ -241,7 +241,7 @@ def main():
     parser.add_argument("--workers", type=int, default=2)
     args = parser.parse_args()
     panel = Adaptive(args.root)
-    if panel.plan.get("protocol") in {"familiar-mechanisms-v2", "familiar-dual-v3"} and args.phase != "setup":
+    if panel.plan.get("protocol") in {"familiar-mechanisms-v2", "familiar-dual-v3", "familiar-contact-v4"} and args.phase != "setup":
         raise ValueError("use the locked mechanism pilot or its independent review entry point")
     if args.phase == "setup":
         panel.setup()

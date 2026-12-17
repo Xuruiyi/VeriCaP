@@ -101,7 +101,7 @@ def initial_handle_visible(bounds, points):
     )
 
 
-def external_handle(camera):
+def external_handle(camera, *, separate_rail=False):
     """Find a unique, horizontal grey bar at the top rail's height in public RGB-D."""
     depth = camera.depth_m
     rgb = camera.rgb.astype(float)
@@ -119,6 +119,13 @@ def external_handle(camera):
         & (xyz[:, 0] > 0.05)
         & (np.linalg.norm(xyz, axis=1) < 1.1)
     )
+    if separate_rail:
+        # The dark drawer face and its rail can be connected in the image.
+        # Split along the cabinet's opening axis before labelling image pixels.
+        if within.sum() < 80:
+            return None
+        front = np.quantile(xyz[within, 1], 0.01)
+        within &= xyz[:, 1] <= front + 0.018
     visible = np.zeros(depth.shape, dtype=bool)
     visible[yy[within], xx[within]] = True
     groups, count = label(visible, structure=np.ones((3, 3)))
@@ -136,9 +143,37 @@ def external_handle(camera):
             and height <= 0.025
             and 0.178 <= high[2] <= 0.193
         ):
+            if separate_rail:
+                # A protruding rail needs a wider backplane on both sides.
+                # Test one depth layer at a time to exclude unrelated clutter.
+                center = (low[0] + high[0]) / 2
+                dx, dy, dz = (xyz - (center, low[1], high[2])).T
+                behind = (abs(dx) < .13) & (abs(dz) < .04)
+                if not any(
+                    np.count_nonzero(behind & (abs(dy - offset) < .003) & (dx < -.06)) >= 30
+                    and np.count_nonzero(behind & (abs(dy - offset) < .003) & (dx > .06)) >= 30
+                    for offset in (.026, .030, .034, .038)
+                ):
+                    continue
             # Match the near end contact used by the partially visible wrist view.
             candidates.append(np.array([np.quantile(points[:, 0], 0.10), low[1] + 0.010, high[2]]))
     return candidates[0] if len(candidates) == 1 else None
+
+
+def nested_bottom_offset(lower, stack):
+    """Estimate how much of the lower bowl disappeared from the composite mask."""
+    if lower is None or stack is None or not np.isfinite([lower, stack]).all():
+        return None
+    a, _, b = lower
+    c, _, d = stack
+    spans = np.array([b - a, d - c])
+    displacement = np.linalg.norm(((a + b) - (c + d))[:2]) / 2
+    hidden = float(c[2] - a[2])
+    if (np.all((spans[:, :2] > .070) & (spans[:, :2] < .12))
+            and displacement <= .015 and .010 <= d[2] - b[2] <= .040
+            and 0 <= hidden <= .025):
+        return hidden
+    return None
 
 
 def measured_closure(residual, travel, minimum, *, far_gap, handle_width, remaining, allow_retry):
@@ -186,6 +221,12 @@ def track_segment(profile, segment):
     """Independent switches for a specific contact segment, excluding retreat."""
     return segment in {
         "drawer_lower": ("drawer_lower",),
+        "drawer_lift": ("drawer_lift",),
+        "drawer_both": ("drawer_lift", "drawer_lower"),
+        "nested_base": ("nested_lift",),
+        "nested_seat": ("nested_lift",),
+        "nested_slow": ("nested_lift",),
+        "nested_soft": ("nested_lift",),
         "nested_grip": ("nested_grip",),
         "nested_lift": ("nested_lift",),
         "nested_lower": ("nested_lower",),

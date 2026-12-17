@@ -26,6 +26,9 @@ STRATEGIES = ("forelook", "direct_tau", "outcome_reuse")
 IMPLEMENTATIONS = {"old": "top-grasp-v1", "new": "top-grasp-v3"}
 PERMISSIONS = ("task_development", "tested_domain", "default")
 STAGE_PROFILES = {
+    "rail_precision": 28, "rail_guarded": 28,
+    "nested_base": 63, "nested_slow": 63, "nested_soft": 63, "nested_seat": 63,
+    "drawer_lift": 8, "drawer_both": 8,
     "view_precision": 28, "view_guarded": 28,
     "drawer_lower": 8, "precision_close": 28, "guarded_close": 28, "nest_align": 63,
     "withdraw_check": 28, "withdraw_track": 28,

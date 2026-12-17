@@ -5,11 +5,13 @@ Fifty held-out LIBERO-Pro layouts (5 familiar tasks × 10 novel initial position
 | Task | Portfolio A | VeriCaP (Portfolio B) | Single-Skill Update in B |
 | --- | ---: | ---: | --- |
 | `libero_90-8` · Open top drawer & place bowl | 10 / 10 (100%) | **10 / 10 (100%)** | Contact-stage joint path tracking |
-| `libero_90-28` · Close top drawer | 8 / 10 (80%) | **8 / 10 (80%)** | Retained baseline withdraw |
+| `libero_90-28` · Close top drawer | 8 / 10 (80%) | **8 / 10 (80%)** | Retained baseline withdraw *(reached 10/10 in follow-up contact-control study)* |
 | `libero_90-40` · Frying pan on shelf | 8 / 10 (80%) | **10 / 10 (100%)** | Fixed +36 mm lateral clearance offset (+2 rescues, 0 loss) |
 | `libero_90-63` · Nested bowls onto plate | 8 / 10 (80%) | **9 / 10 (90%)** | Lift-stage tracking (+2 rescues, 1 protection loss) |
 | `libero_goal-2` · Wine bottle on cabinet | 10 / 10 (100%) | **10 / 10 (100%)** | Retained frozen open draft |
 | **Total** | **44 / 50 (88%)** | **47 / 50 (94%)** | **43 both-win · 4 B-only rescues · 1 A-only · 2 both-fail** |
+
+*(In a subsequent contact-control study on a separate 50-layout set, depth-layered handle separation with precision convergence raised `libero_90-28` Close Top Drawer to **10 / 10** while saving 16.6% control steps; both contact-study arms reached 46 / 50 overall. For full 40-task LIBERO evaluation, see [results/libero40/README.md](../libero40/README.md).)*
 
 ## Archived Files
 

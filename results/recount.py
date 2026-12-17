@@ -155,6 +155,8 @@ def recount_pairs(folder):
 
 
 if __name__ == "__main__":
+    import importlib.util
+
     integrated = recount(ROOT / "cdef7db")
     arms = recount_pairs(ROOT / "familiar")
     print("Verified 250 independent replay episodes (150 three-panel + 100 familiar paired).")
@@ -165,3 +167,11 @@ if __name__ == "__main__":
     )
     for title, best in summary:
         print(f"{title:<18} {best}/50  {best / 50:.0%}")
+
+    libero40_script = ROOT / "libero40" / "recount.py"
+    if libero40_script.is_file():
+        spec = importlib.util.spec_from_file_location("vericap_libero40_recount", libero40_script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        print("\nVerifying LIBERO 40-Task panels (13 validation panels + 800-slot formal r01):")
+        mod.recount()

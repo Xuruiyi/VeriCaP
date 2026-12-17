@@ -68,7 +68,8 @@ def read_control(row):
     journal = Path(row["native_journal"])
     states = _lines(journal)
     n = row["steps"]
-    issued = _lines(journal.with_name("issued-native-actions.jsonl")) if n else []
+    issued_path = row.get("issued_journal") or journal.with_name("issued-native-actions.jsonl")
+    issued = _lines(issued_path) if n else []
     if len(issued) != n or len(states) != n + 1:
         raise ValueError("missing issued or returned control")
     for i, action in enumerate(issued):

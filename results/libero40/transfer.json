@@ -1,0 +1,165 @@
+{
+  "reach": [
+    {
+      "combined_success": false,
+      "index": 8,
+      "new_limit": 260,
+      "new_status": "arrived",
+      "new_ticks": 206,
+      "old_ticks": 180,
+      "original_success": false,
+      "prefix": 185,
+      "start": 5
+    },
+    {
+      "combined_success": true,
+      "index": 19,
+      "new_limit": 240,
+      "new_status": "arrived",
+      "new_ticks": 183,
+      "old_ticks": 180,
+      "original_success": false,
+      "prefix": 185,
+      "start": 5
+    },
+    {
+      "combined_success": true,
+      "index": 30,
+      "new_limit": 256,
+      "new_status": "arrived",
+      "new_ticks": 190,
+      "old_ticks": 180,
+      "original_success": false,
+      "prefix": 185,
+      "start": 5
+    },
+    {
+      "combined_success": true,
+      "index": 33,
+      "new_limit": 243,
+      "new_status": "arrived",
+      "new_ticks": 182,
+      "old_ticks": 180,
+      "original_success": false,
+      "prefix": 370,
+      "start": 190
+    }
+  ],
+  "rim": {
+    "counts": {
+      "issued_rescue": 7,
+      "rescue": 7,
+      "retained": 5
+    },
+    "decision": "transfer_candidate",
+    "observed_delta_m": 0.013,
+    "pairs": [
+      {
+        "event": "rescue",
+        "index": 10,
+        "kind": "issued",
+        "seed": 20500000,
+        "task": "libero-pro:libero_goal:8",
+        "tick": 267
+      },
+      {
+        "event": "rescue",
+        "index": 12,
+        "kind": "issued",
+        "seed": 20520000,
+        "task": "libero-pro:libero_goal:3",
+        "tick": 281
+      },
+      {
+        "event": "retained",
+        "index": 17,
+        "kind": "issued",
+        "seed": 20570000,
+        "task": "libero-pro:libero_goal:1",
+        "tick": 252
+      },
+      {
+        "event": "rescue",
+        "index": 18,
+        "kind": "issued",
+        "seed": 20580000,
+        "task": "libero-pro:libero_goal:4",
+        "tick": 369
+      },
+      {
+        "event": "retained",
+        "index": 31,
+        "kind": "issued",
+        "seed": 20710000,
+        "task": "libero-pro:libero_spatial:4",
+        "tick": 289
+      },
+      {
+        "event": "rescue",
+        "index": 32,
+        "kind": "issued",
+        "seed": 20720000,
+        "task": "libero-pro:libero_spatial:5",
+        "tick": 352
+      },
+      {
+        "event": "retained",
+        "index": 34,
+        "kind": "issued",
+        "seed": 20740000,
+        "task": "libero-pro:libero_spatial:0",
+        "tick": 292
+      },
+      {
+        "event": "retained",
+        "index": 35,
+        "kind": "issued",
+        "seed": 20750000,
+        "task": "libero-pro:libero_spatial:3",
+        "tick": 291
+      },
+      {
+        "event": "retained",
+        "index": 36,
+        "kind": "issued",
+        "seed": 20760000,
+        "task": "libero-pro:libero_spatial:8",
+        "tick": 312
+      },
+      {
+        "event": "rescue",
+        "index": 37,
+        "kind": "issued",
+        "seed": 20770000,
+        "task": "libero-pro:libero_spatial:1",
+        "tick": 337
+      },
+      {
+        "event": "rescue",
+        "index": 38,
+        "kind": "issued",
+        "seed": 20780000,
+        "task": "libero-pro:libero_spatial:2",
+        "tick": 308
+      },
+      {
+        "event": "rescue",
+        "index": 39,
+        "kind": "issued",
+        "seed": 20790000,
+        "task": "libero-pro:libero_spatial:9",
+        "tick": 364
+      }
+    ],
+    "rescues": [
+      10,
+      12,
+      18,
+      32,
+      37,
+      38,
+      39
+    ],
+    "source": 10
+  }
+}

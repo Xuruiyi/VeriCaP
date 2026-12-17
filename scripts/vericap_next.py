@@ -53,7 +53,7 @@ class Panel(Campaign):
         self.root = root.resolve()
         self.run_root = self.root / "campaign"
         self.plan = read(self.root / "registration.json")
-        if self.plan.get("protocol") in {"familiar-mechanisms-v2", "familiar-dual-v3"}:
+        if self.plan.get("protocol") in {"familiar-mechanisms-v2", "familiar-dual-v3", "familiar-contact-v4"}:
             self.plan["runtime"]["environment"]["VERICAP_CONTACT_DIAGNOSTICS"] = "1"
         self.install = Path(self.plan["installation"])
         self.hosts = {"vericap": self.checkout / "src"}
@@ -140,6 +140,11 @@ class Panel(Campaign):
         if [e["seed"] for e in entries] != data["seeds"]:
             raise ValueError("unexpected layout order")
         unique = [read(frame / "layout.json")]
+        regressions = set()
+        if self.plan.get("protocol") == "familiar-contact-v4":
+            regressions = set(spec["regressions"])
+            if not regressions <= set(spec["development"]) or regressions.intersection(spec["candidates"]):
+                raise ValueError("exposed keys must stay in development")
         keys = []
         for e in entries:
             reused = any(matching_layout(e, h, tolerance=1e-6) for h in occupied)
@@ -148,6 +153,13 @@ class Panel(Campaign):
                 raise ValueError("recorded duplicate classification changed")
             if not duplicate:
                 unique.append(e)
+            if e["seed"] in regressions:
+                if duplicate or not any(
+                    h.get("seed") == e["seed"] and matching_layout(e, h, tolerance=1e-6)
+                    for h in occupied
+                ):
+                    raise ValueError("regression does not reproduce the registered prior layout")
+                continue
             if reused or duplicate:
                 if e["seed"] in reserved:
                     raise ValueError(f"{name} repeated development layout")

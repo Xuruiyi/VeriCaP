@@ -22,6 +22,7 @@ from .continuation import (
     external_handle,
     initial_handle_visible,
     measured_closure,
+    nested_bottom_offset,
     phase_response,
     rim_adjustment,
     track_segment,
@@ -72,7 +73,8 @@ class ContractSession:
         self.coupled = manifest.execution_profile == "coupled"
         self.repair = manifest.execution_profile in {"paired_10", "paired_11"}
         self.tracking = manifest.execution_profile in {"paired_01", "paired_11", "withdraw_track"}
-        self.close_profile = {"view_precision": "precision_close", "view_guarded": "guarded_close"}.get(
+        self.close_profile = {"view_precision": "precision_close", "view_guarded": "guarded_close",
+                              "rail_precision": "precision_close", "rail_guarded": "guarded_close"}.get(
             manifest.execution_profile, manifest.execution_profile)
         self.check_after_withdrawal = self.close_profile in {
             "withdraw_check", "withdraw_track", "precision_close", "guarded_close",
@@ -217,6 +219,8 @@ class ContractSession:
                         and self.close_profile == "precision_close"):
                     tolerance = .006
                     stop["stall_steps"] = 12
+                if segment == "nested_lower" and self.manifest.execution_profile in {"nested_slow", "nested_soft"}:
+                    stop["descent_limit"] = (self.brake_height_m, .018)
                 if segment is not None:
                     self.event("segment_request", segment=segment, index=index,
                                tolerance_rad=tolerance, stall_steps=stop.get("stall_steps"),
@@ -335,6 +339,15 @@ class ContractSession:
         self.observations[role] = original
         low, median, high = point_bounds(original)
         kind = stage["grasp"]
+        if kind == "nested_rim" and self.manifest.execution_profile in {"nested_base", "nested_soft", "nested_seat"}:
+            lower = self.observations.get("lower")
+            self.bottom_offset = None
+            if (lower is not None and lower.frame == original.frame
+                    and self.observation_cameras.get("lower") == self.observation_cameras.get(role) == "agentview"
+                    and self.stage_verdicts.get("nest") is True):
+                self.bottom_offset = nested_bottom_offset(point_bounds(lower), (low, median, high))
+            self.event("bottom_reference", correction_m=self.bottom_offset,
+                       source="initial_lower" if self.bottom_offset is not None else "composite")
         object_center = center_of_rim(original) if kind in {"rim", "nested_rim"} else median
         handle = self.locate(stage["handle"]) if kind == "handle" else None
         if kind == "handle" and handle is None:
@@ -377,6 +390,8 @@ class ContractSession:
                                                grasp_wrist.quaternion_wxyz), contact=True, precision=.012):
                     return False
             lift = {"nested_rim": "nested_lift", "handle": "pan_grip"}.get(kind)
+            if self.node == "lift_bowl" and self.manifest.execution_profile in PAIRED_PROFILES:
+                lift = "drawer_lift"
             if not self.execute(poses[-1:], contact=True, precision=.023, segment=lift, joints=joint_targets[-1:]):
                 continue
             wrist = self.wrist()
@@ -669,7 +684,37 @@ class ContractSession:
         self.placement_witness(stage, role, target)
         return True
 
+    def settle_before_opening(self):
+        """Damp residual motion without commanding further descent or inferring support."""
+        initial = self.call("get_robot_state")
+        action = RobotAction({"primary": ArmCommand(
+            "joint_position", initial.joint_positions["primary"], 0., initial.embodiment,
+        )})
+        previous = initial
+        steady = 0
+        mark = self.recorder.step_count
+        for _ in range(6):
+            if self.recorder.step_count >= self.deadline:
+                return self.fail("motion", "step_limit")
+            result = self.call("step", action)
+            if not result.ok or result.truncated or result.terminated:
+                return self.fail("motion", "pre_open_hold_interrupted")
+            state = self.call("get_robot_state")
+            distance = float(np.linalg.norm(state.end_effector_poses["primary"].position
+                                            - previous.end_effector_poses["primary"].position))
+            aperture = abs(float(state.gripper_positions["primary"] - previous.gripper_positions["primary"]))
+            steady = steady + 1 if distance <= .00035 and aperture <= .002 else 0
+            if steady == 2:
+                break
+            previous = state
+        self.event("pre_open_hold", start_step=mark, steady=steady == 2,
+                   wrist_delta_m=distance, aperture_delta=aperture)
+        return True
+
     def release_and_retreat(self, retreat):
+        if (self.manifest.execution_profile == "nested_seat" and self.handoff.role == "nested"
+                and not self.settle_before_opening()):
+            return False
         if not self.grip("open_gripper"):
             return False
         self.handoff = None
@@ -831,7 +876,22 @@ class ContractSession:
             if self.corrected:
                 self.placement_witness(stage, self.handoff.role, target, released=False)
             return False
-        if self.landing and self.handoff.role == "nested":
+        profile = self.manifest.execution_profile
+        if self.handoff.role == "nested" and profile in {"nested_base", "nested_slow", "nested_soft", "nested_seat"}:
+            # Preserve the entire transport prefix. Both treatments brake at the
+            # same absolute height, independent of the release-height correction.
+            end = final_poses[-1]
+            self.brake_height_m = float(end.position[2] + .050)
+            # The stack and the original lower bowl provide two uncertain
+            # estimates. Split their difference to limit unsupported release.
+            correction = .5 * (self.bottom_offset or 0.) if profile != "nested_slow" else 0.
+            if correction:
+                final_poses = (*final_poses[:-1], Pose(end.position + (0, 0, correction),
+                                                       end.quaternion_wxyz, end.frame))
+            self.event("tray_descent", shift_m=correction, initial_target_m=end.position.tolist(),
+                       brake_height_m=self.brake_height_m if profile in {"nested_slow", "nested_soft"} else None,
+                       lead_rad=.018 if profile in {"nested_slow", "nested_soft"} else None)
+        elif self.landing and self.handoff.role == "nested":
             end = final_poses[-1]
             heights = (.038, .021, .011, .005)
             final_poses = (*final_poses[:-1], *self.poses(
@@ -950,11 +1010,13 @@ class ContractSession:
         handle = self.observations.get(stage["role"])
         if handle is None:
             handle = self.locate(stage["role"])
-        if self.manifest.execution_profile in {"view_precision", "view_guarded"} and (
+        layered = self.manifest.execution_profile in {"rail_precision", "rail_guarded"}
+        if (layered or self.manifest.execution_profile in {"view_precision", "view_guarded"}) and (
             handle is None or not initial_handle_visible(point_bounds(handle), len(handle.points))
         ):
             frame = self.call("get_observation", "agentview").cameras["agentview"]
-            start = external_handle(frame) if frame.camera_pose.frame == self.home.frame else None
+            start = (external_handle(frame, separate_rail=layered)
+                     if frame.camera_pose.frame == self.home.frame else None)
             self.event("handle_reacquired", camera="agentview",
                        contact_reference_m=None if start is None else start.tolist())
             if start is None:

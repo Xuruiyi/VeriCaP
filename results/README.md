@@ -1,12 +1,13 @@
 # Simulation Results
 
-Each evaluation panel consists of 5 tasks × 10 held-out initial layouts (50 layouts per panel). Every rollout is evaluated by resetting an isolated simulator process to the exact initial state $s_0$, replaying the exact issued 20 Hz control sequence, and verifying terminal goal satisfaction, +10-tick post-stop stability, clean release and physical support, and continuous protection of required relations.
+Every rollout reported here is evaluated by resetting an isolated simulator process to the exact initial state $s_0$, replaying the exact issued 20 Hz control sequence, and verifying terminal goal satisfaction, +10-tick post-stop stability, clean release and physical support ($\ge 50\%$ direct target-surface weight support), and continuous protection of required relations.
 
-| Evaluation Panel | Independent Pass Rate | Verification Scope | Report |
-| --- | ---: | --- | --- |
-| **Pos (Familiar)** | **94% (47 / 50)** | 5 familiar LIBERO-Pro tasks under novel object positions (Portfolio B paired study) | [results/familiar/README.md](familiar/README.md) |
-| **Task (Unseen)** | **94% (47 / 50)** | 5 newly composed unseen LIBERO tasks via first-shot open authoring | [results/cdef7db/README.md](cdef7db/README.md) |
-| **Cross-Benchmark** | **90% (45 / 50)** | 5 Robosuite tasks including fixed-wiper cleaning and bimanual handover | [results/cdef7db/README.md](cdef7db/README.md) |
+| Benchmark / Panel | Independent Pass Rate | Protection Breaches | Verification Scope | Report |
+| --- | ---: | ---: | --- | --- |
+| **LIBERO 40-Task Suite (`r01`)** | **99.5% (796 / 800)** | **0** | All 40 standard LIBERO tasks (Long, Goal, Object, Spatial) × 20 fresh layouts after unified freeze | [results/libero40/README.md](libero40/README.md) |
+| **Pos · Paired (LIBERO-Pro)** | **94.0% (47 / 50)** | 1 | 5 familiar LIBERO-Pro tasks under novel object positions (Portfolio B paired study) | [results/familiar/README.md](familiar/README.md) |
+| **Task · Unseen (First-Shot)** | **94.0% (47 / 50)** | **0** | 5 newly composed unseen LIBERO tasks via first-shot open authoring | [results/cdef7db/README.md](cdef7db/README.md) |
+| **Cross-Benchmark (Robosuite)** | **90.0% (45 / 50)** | 1 | 5 Robosuite tasks including fixed-wiper cleaning and bimanual handover | [results/cdef7db/README.md](cdef7db/README.md) |
 
 ## Offline Integrity Check
 
@@ -16,4 +17,6 @@ Run the zero-dependency recount script from the repository root (Python 3.10+, n
 python3 results/recount.py
 ```
 
-`recount.py` verifies all 250 archived replay records (100 paired familiar episodes + 150 three-panel confirmation episodes), checks every task denominator, validates logical consistency between native first-hit / terminal stop / +10-tick stability / protection loss / independent verdict, and confirms SHA-256 digests of all archived frozen policies.
+`results/recount.py` verifies:
+- All **250** archived three-panel & familiar-paired replay records (100 paired familiar episodes + 150 three-panel confirmation episodes) and SHA-256 digests of archived frozen policies;
+- All **2,140** LIBERO-40 adjudicated panel slots (**800** formal `r01` acceptance slots + **1,340** validation slots across 13 panels, including the **398/400** pre-freeze admission gate), checking seed uniqueness across panels, per-task early-stop boundaries, protection breach consistency, and positive-evidence invariants.

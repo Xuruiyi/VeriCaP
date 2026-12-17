@@ -208,6 +208,12 @@ def common_declaration(scope, *, version=DECLARATION_VERSION):
         task = deepcopy(TASKS[scope])
     elif version == DECLARATION_VERSION and scope in _ADDED:
         task = deepcopy(_ADDED[scope])
+    elif version == DECLARATION_VERSION:
+        from .libero40 import ADDITIONAL_TASKS
+
+        if scope not in ADDITIONAL_TASKS:
+            raise ValueError(f"no registered common scoring declaration for {scope}")
+        task = deepcopy(ADDITIONAL_TASKS[scope])
     else:
         raise ValueError(f"no registered common scoring declaration for {scope}")
     if version == DECLARATION_VERSION:

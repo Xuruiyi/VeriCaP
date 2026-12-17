@@ -1,0 +1,10 @@
+{
+  "contact_arm": "open",
+  "contact_audit_file": "audit.json",
+  "defer_images": true,
+  "execution_profile": "stage4",
+  "open_evidence": true,
+  "open_skillset": "skillset.json",
+  "scope": "libero-pro:libero_90:32",
+  "version": "open-pilot-v1"
+}

@@ -1,0 +1,5 @@
+{
+  "version": "robosuite-reference-v1",
+  "scope": "robosuite:cube_stack:0",
+  "strategy": "reference"
+}

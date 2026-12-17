@@ -1,0 +1,26 @@
+{
+  "bodies": {
+    "bowl": "akita_black_bowl_1"
+  },
+  "relations": {
+    "open": [
+      "open",
+      "wooden_cabinet_1_top_region"
+    ],
+    "in_drawer": [
+      "in",
+      "akita_black_bowl_1",
+      "wooden_cabinet_1_top_region"
+    ]
+  },
+  "preserve": [
+    "open"
+  ],
+  "protection_starts_at": {
+    "open": "open_drawer"
+  },
+  "stage_relations": {
+    "open_drawer": "open",
+    "put_in_drawer": "in_drawer"
+  }
+}

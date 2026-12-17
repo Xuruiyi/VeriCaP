@@ -1,0 +1,11 @@
+{
+  "bodies": {
+    "carton": "Cereal"
+  },
+  "relations": {
+    "correct_bin": []
+  },
+  "stage_relations": {
+    "place_in_bin": "correct_bin"
+  }
+}

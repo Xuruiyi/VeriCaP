@@ -1,0 +1,12 @@
+{
+  "target": "alphabet_soup_1",
+  "receiver": "basket_1",
+  "protected": "tomato_sauce_1",
+  "original_support_geom": "floor",
+  "predicate": "bddl",
+  "relation": [
+    "in",
+    "alphabet_soup_1",
+    "basket_1_contain_region"
+  ]
+}

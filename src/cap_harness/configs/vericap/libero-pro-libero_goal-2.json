@@ -1,0 +1,102 @@
+{
+  "policy": {
+    "embodiment": "libero",
+    "roles": {
+      "bottle": {
+        "labels": [
+          "wine bottle",
+          "dark green wine bottle"
+        ]
+      },
+      "label": {
+        "labels": [
+          "cream rectangular label on the green wine bottle",
+          "wine bottle label"
+        ]
+      },
+      "cabinet": {
+        "labels": [
+          "black wooden drawer cabinet",
+          "wooden cabinet with drawers"
+        ]
+      }
+    },
+    "stages": [
+      {
+        "name": "lift_bottle",
+        "op": "pick",
+        "role": "bottle",
+        "grasp": "side",
+        "after": [],
+        "approaches": [
+          [
+            0,
+            -70,
+            [
+              0,
+              0.085
+            ],
+            -90
+          ],
+          [
+            0,
+            70,
+            [
+              0,
+              -0.085
+            ],
+            90
+          ],
+          [
+            1,
+            -68,
+            [
+              -0.085,
+              0
+            ],
+            0
+          ],
+          [
+            0,
+            -55,
+            [
+              0,
+              0.08
+            ],
+            90
+          ],
+          [
+            0,
+            55,
+            [
+              0,
+              -0.08
+            ],
+            -90
+          ]
+        ]
+      },
+      {
+        "name": "rotate_and_place",
+        "op": "place",
+        "role": "bottle",
+        "receiver": "cabinet",
+        "after": [
+          "lift_bottle"
+        ],
+        "rotation": true,
+        "yaw_deg": [
+          60,
+          -60,
+          110,
+          -110
+        ],
+        "quantiles": [
+          0.38,
+          0.6,
+          0.95
+        ]
+      }
+    ]
+  }
+}

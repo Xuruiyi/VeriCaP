@@ -1,0 +1,18 @@
+{
+  "policy": {
+    "embodiment": "libero",
+    "target": "blue soup can",
+    "receiver": "the basket",
+    "protected": "tomato sauce bottle",
+    "max_error_m": 0.035,
+    "height_anchor": "top",
+    "x_quantile": 0.25,
+    "contact_depths_m": [-0.025, -0.035],
+    "approach_heights_m": [0.175, 0.145],
+    "lifts_m": [[0.04, 0.04, 0.04, 0.04, 0.04], [0.10, 0.10]],
+    "receiver_offset_m": [0.045, 0, 0.055],
+    "placement": "container",
+    "midway": true,
+    "table_offset_m": [0, 0.075, 0]
+  }
+}

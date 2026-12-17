@@ -1,0 +1,52 @@
+{
+  "policy": {
+    "embodiment": "robosuite",
+    "roles": {
+      "carton": {
+        "labels": [
+          "milk carton"
+        ]
+      },
+      "bin": {
+        "labels": [
+          "four compartment bin",
+          "empty sorting bin"
+        ]
+      }
+    },
+    "stages": [
+      {
+        "name": "lift_carton",
+        "op": "pick",
+        "role": "carton",
+        "grasp": "upright",
+        "after": []
+      },
+      {
+        "name": "place_in_bin",
+        "op": "place",
+        "role": "carton",
+        "receiver": "bin",
+        "after": [
+          "lift_carton"
+        ],
+        "quantiles": [
+          0.26,
+          0.24,
+          0.2
+        ],
+        "offset_m": [
+          0,
+          0,
+          0.018
+        ],
+        "precision_m": 0.02,
+        "gap_m": 0.01,
+        "witness_bottom_m": [
+          -0.065,
+          0.035
+        ]
+      }
+    ]
+  }
+}

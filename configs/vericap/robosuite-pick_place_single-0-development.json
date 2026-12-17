@@ -1,0 +1,5 @@
+{
+  "version": "robosuite-pick_place_single-0-2a-v2",
+  "scope": "robosuite:pick_place_single:0",
+  "strategy": "reference"
+}

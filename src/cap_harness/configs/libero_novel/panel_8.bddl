@@ -1,0 +1,29 @@
+(define (problem LIBERO_Kitchen_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language close the middle drawer of the white cabinet without moving the tomato sauce can)
+  (:regions
+    (tomato_sauce_start (:target kitchen_table) (:ranges ((-0.257 -0.134 -0.197 -0.074))) (:yaw_rotation ((0.0 0.0))))
+    (white_cabinet_start (:target kitchen_table) (:ranges ((0.008 0.293 0.026 0.311))) (:yaw_rotation ((0.0 0.0))))
+    (butter_start (:target kitchen_table) (:ranges ((0.11 -0.206 0.17 -0.146))) (:yaw_rotation ((0.0 0.0))))
+    (porcelain_mug_start (:target kitchen_table) (:ranges ((-0.088 -0.216 -0.028 -0.156))) (:yaw_rotation ((0.0 0.0))))
+    (middle_region (:target white_cabinet_1))
+  )
+  (:fixtures
+    kitchen_table - kitchen_table
+    white_cabinet_1 - white_cabinet
+  )
+  (:objects
+    tomato_sauce_1 - tomato_sauce
+    butter_1 - butter
+    porcelain_mug_1 - porcelain_mug
+  )
+  (:obj_of_interest tomato_sauce_1 white_cabinet_1 butter_1)
+  (:init
+    (On tomato_sauce_1 kitchen_table_tomato_sauce_start)
+    (On white_cabinet_1 kitchen_table_white_cabinet_start)
+    (On butter_1 kitchen_table_butter_start)
+    (On porcelain_mug_1 kitchen_table_porcelain_mug_start)
+    (Open white_cabinet_1_middle_region)
+  )
+  (:goal (And (Close white_cabinet_1_middle_region)))
+)

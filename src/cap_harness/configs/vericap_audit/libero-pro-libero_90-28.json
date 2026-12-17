@@ -1,0 +1,11 @@
+{
+  "relations": {
+    "closed": [
+      "close",
+      "white_cabinet_1_top_region"
+    ]
+  },
+  "stage_relations": {
+    "close_drawer": "closed"
+  }
+}

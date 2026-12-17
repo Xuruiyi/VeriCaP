@@ -1,0 +1,18 @@
+{
+  "bindings": {
+    "interior of open white top drawer": "site:white_cabinet_1_top_region",
+    "ketchup bottle": "ketchup_1"
+  },
+  "diagnostic": null,
+  "open_check_targets": {
+    "interior of open white top drawer": "interior of open white top drawer",
+    "ketchup bottle": "ketchup bottle"
+  },
+  "required": {
+    "preserve_position": [],
+    "released": [
+      "ketchup bottle"
+    ]
+  },
+  "scope": "libero-pro:libero_90:32"
+}

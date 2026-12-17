@@ -1,0 +1,28 @@
+(define (problem LIBERO_Kitchen_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language put the can of alphabet soup on top of the two level wooden shelf)
+  (:regions
+    (alphabet_soup_start (:target kitchen_table) (:ranges ((0.021 0.068 0.081 0.128))) (:yaw_rotation ((0.0 0.0))))
+    (wooden_two_layer_shelf_start (:target kitchen_table) (:ranges ((-0.049 -0.251 -0.031 -0.233))) (:yaw_rotation ((3.141592653589793 3.141592653589793))))
+    (yellow_book_start (:target kitchen_table) (:ranges ((-0.195 0.161 -0.135 0.221))) (:yaw_rotation ((0.0 0.0))))
+    (tomato_sauce_start (:target kitchen_table) (:ranges ((0.139 -0.066 0.199 -0.006))) (:yaw_rotation ((0.0 0.0))))
+    (top_side (:target wooden_two_layer_shelf_1))
+  )
+  (:fixtures
+    kitchen_table - kitchen_table
+    wooden_two_layer_shelf_1 - wooden_two_layer_shelf
+  )
+  (:objects
+    alphabet_soup_1 - alphabet_soup
+    yellow_book_1 - yellow_book
+    tomato_sauce_1 - tomato_sauce
+  )
+  (:obj_of_interest alphabet_soup_1 wooden_two_layer_shelf_1)
+  (:init
+    (On alphabet_soup_1 kitchen_table_alphabet_soup_start)
+    (On wooden_two_layer_shelf_1 kitchen_table_wooden_two_layer_shelf_start)
+    (On yellow_book_1 kitchen_table_yellow_book_start)
+    (On tomato_sauce_1 kitchen_table_tomato_sauce_start)
+  )
+  (:goal (And (On alphabet_soup_1 wooden_two_layer_shelf_1_top_side)))
+)

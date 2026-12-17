@@ -1,0 +1,99 @@
+{
+  "policy": {
+    "embodiment": "libero",
+    "bind_at_start": [
+      "upper",
+      "lower"
+    ],
+    "roles": {
+      "upper": {
+        "labels": [
+          "black bowl"
+        ],
+        "rank": 0
+      },
+      "lower": {
+        "labels": [
+          "black bowl"
+        ],
+        "rank": 1
+      },
+      "nested": {
+        "labels": [
+          "stacked black ceramic bowls",
+          "black bowl"
+        ]
+      },
+      "tray": {
+        "labels": [
+          "wooden tray"
+        ]
+      }
+    },
+    "stages": [
+      {
+        "name": "lift_upper",
+        "op": "pick",
+        "role": "upper",
+        "grasp": "rim",
+        "after": []
+      },
+      {
+        "name": "nest",
+        "op": "place",
+        "role": "upper",
+        "receiver": "lower",
+        "after": [
+          "lift_upper"
+        ],
+        "quantiles": [
+          0.5,
+          0.5,
+          0.92
+        ],
+        "center_bbox": true,
+        "offset_m": [
+          0,
+          0,
+          -0.028
+        ],
+        "gap_m": 0.014,
+        "verify": "nest"
+      },
+      {
+        "name": "lift_nested",
+        "op": "pick",
+        "role": "nested",
+        "grasp": "nested_rim",
+        "after": [
+          "nest"
+        ],
+        "near_relation": "nest",
+        "protect": [
+          "nest"
+        ]
+      },
+      {
+        "name": "transfer_nested",
+        "op": "place",
+        "role": "nested",
+        "receiver": "tray",
+        "after": [
+          "lift_nested"
+        ],
+        "quantiles": [
+          0.5,
+          0.5,
+          0.22
+        ],
+        "center_bbox": true,
+        "gap_m": 0.012,
+        "precision_m": 0.02,
+        "witness_bottom_m": [
+          -0.045,
+          0.035
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "bodies": {
+    "pan": "chefmate_8_frypan_1"
+  },
+  "relations": {
+    "in_goal": [
+      "on",
+      "chefmate_8_frypan_1",
+      "wooden_two_layer_shelf_1_top_side"
+    ]
+  },
+  "stage_relations": {
+    "place_pan": "in_goal"
+  }
+}

@@ -1,0 +1,307 @@
+{
+  "candidate": "cdef7db9b042c0b1505db1e3df018278dfd27cf4",
+  "protocol": "vericap-common-ten-v2",
+  "video_capture": "20 Hz; all reset cameras",
+  "tasks": {
+    "libero_90-8": {
+      "panel": "familiar",
+      "keys": [
+        71041,
+        71042,
+        71043,
+        71044,
+        71045,
+        71046,
+        71047,
+        71048,
+        71049,
+        71050
+      ],
+      "policy": "examples/vericap/stage2a_contract.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "c2e7a10",
+      "sha256": "003f15fbd0e0fb3dc9e6d44507efb40e409845b375751bfa3b7f42cac5b3304e"
+    },
+    "libero_90-28": {
+      "panel": "familiar",
+      "keys": [
+        71141,
+        71142,
+        71143,
+        71144,
+        71145,
+        71146,
+        71147,
+        71148,
+        71149,
+        71150
+      ],
+      "policy": "examples/vericap/stage2a_contract.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "c2e7a10",
+      "sha256": "003f15fbd0e0fb3dc9e6d44507efb40e409845b375751bfa3b7f42cac5b3304e"
+    },
+    "libero_90-40": {
+      "panel": "familiar",
+      "keys": [
+        71241,
+        71242,
+        71243,
+        71244,
+        71245,
+        71246,
+        71247,
+        71248,
+        71249,
+        71250
+      ],
+      "policy": "examples/vericap/stage2a_contract.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "c2e7a10",
+      "sha256": "003f15fbd0e0fb3dc9e6d44507efb40e409845b375751bfa3b7f42cac5b3304e"
+    },
+    "libero_90-63": {
+      "panel": "familiar",
+      "keys": [
+        71341,
+        71342,
+        71343,
+        71344,
+        71345,
+        71346,
+        71347,
+        71348,
+        71349,
+        71350
+      ],
+      "policy": "examples/vericap/stage2a_contract.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "c2e7a10",
+      "sha256": "003f15fbd0e0fb3dc9e6d44507efb40e409845b375751bfa3b7f42cac5b3304e"
+    },
+    "libero_goal-2": {
+      "panel": "familiar",
+      "keys": [
+        71441,
+        71442,
+        71443,
+        71444,
+        71445,
+        71446,
+        71447,
+        71448,
+        71449,
+        71450
+      ],
+      "policy": "results/cdef7db/programs/libero_goal-2.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "inherited-open-library",
+      "sha256": "599e01ebe87407caded281fcad2cf8ef3ada057dd42bda908dd06066920c468e"
+    },
+    "libero_novel-5": {
+      "panel": "unfamiliar",
+      "keys": [
+        71541,
+        71542,
+        71543,
+        71544,
+        71545,
+        71546,
+        71547,
+        71548,
+        71549,
+        71550
+      ],
+      "policy": "results/cdef7db/programs/libero_novel-5.py",
+      "program": "draft1",
+      "profile": "calibrated",
+      "binding": "unassisted",
+      "sha256": "c6accfe2f9dc400662f90fb08e3361cc81564a442f3d13c5c7f598fea236306d"
+    },
+    "libero_novel-6": {
+      "panel": "unfamiliar",
+      "keys": [
+        71641,
+        71642,
+        71643,
+        71644,
+        71645,
+        71646,
+        71647,
+        71648,
+        71649,
+        71650
+      ],
+      "policy": "results/cdef7db/programs/libero_novel-6.py",
+      "program": "draft1",
+      "profile": "calibrated",
+      "binding": "unassisted",
+      "sha256": "493d7acb2ed740c4af9110951fdea0b2c222201e2a2c32b5ff1967f0162bc24f"
+    },
+    "libero_novel-7": {
+      "panel": "unfamiliar",
+      "keys": [
+        71741,
+        71742,
+        71743,
+        71744,
+        71745,
+        71746,
+        71747,
+        71748,
+        71749,
+        71750
+      ],
+      "policy": "results/cdef7db/programs/libero_novel-7.py",
+      "program": "draft1",
+      "profile": "calibrated",
+      "binding": "unassisted",
+      "sha256": "54e70f38832b9237db2565a475caadbbbd1a59d7378e0079a2d310d87caf3d8a"
+    },
+    "libero_novel-8": {
+      "panel": "unfamiliar",
+      "keys": [
+        71841,
+        71842,
+        71843,
+        71844,
+        71845,
+        71846,
+        71847,
+        71848,
+        71849,
+        71850
+      ],
+      "policy": "results/cdef7db/programs/libero_novel-8.py",
+      "program": "draft1",
+      "profile": "calibrated",
+      "binding": "unassisted",
+      "sha256": "410158f5023b5cd51b7d2f8d67d6e03fb3d4d1464869d30cefb433dc2551b335"
+    },
+    "libero_novel-9": {
+      "panel": "unfamiliar",
+      "keys": [
+        71941,
+        71942,
+        71943,
+        71944,
+        71945,
+        71946,
+        71947,
+        71948,
+        71949,
+        71950
+      ],
+      "policy": "results/cdef7db/programs/libero_novel-9.py",
+      "program": "draft1",
+      "profile": "calibrated",
+      "binding": "unassisted",
+      "sha256": "2b56a63c32c59bf7882a749d86fdf671af6dfc8de8a5be4d9cbec16b5b5ab9fc"
+    },
+    "nut_assembly-0": {
+      "panel": "cross",
+      "keys": [
+        72041,
+        72042,
+        72043,
+        72044,
+        72045,
+        72046,
+        72047,
+        72048,
+        72049,
+        72050
+      ],
+      "policy": "results/cdef7db/programs/nut_assembly-0.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "unassisted",
+      "sha256": "eefad79247bfce333c3953854263e2b7524ea3298ca7eebd276b0d8c44d5fe9f"
+    },
+    "spill_wipe-0": {
+      "panel": "cross",
+      "keys": [
+        72141,
+        72142,
+        72143,
+        72144,
+        72145,
+        72146,
+        72147,
+        72148,
+        72149,
+        72150
+      ],
+      "policy": "results/cdef7db/programs/spill_wipe-0.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "inherited-open-library",
+      "sha256": "ff99b3e5e797339f83b0fe273f6c3cd15c0398fa59cfa9953dc0a43bd3130672"
+    },
+    "two_arm_handover-0": {
+      "panel": "cross",
+      "keys": [
+        72241,
+        72242,
+        72243,
+        72244,
+        72245,
+        72246,
+        72247,
+        72248,
+        72249,
+        72250
+      ],
+      "policy": "results/cdef7db/programs/two_arm_handover-0.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "unassisted",
+      "sha256": "0ca2e63fd7f769086189784b243e84e3152a7f7420e73a2116291345694fd96f"
+    },
+    "cube_stack-0": {
+      "panel": "cross",
+      "keys": [
+        72341,
+        72342,
+        72343,
+        72344,
+        72345,
+        72346,
+        72347,
+        72348,
+        72349,
+        72350
+      ],
+      "policy": "results/cdef7db/programs/cube_stack-0.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "inherited-open-library",
+      "sha256": "4153bb248a50f6c2701ede1397a3d14a6886ccd15d0541b6f6e1f75f6584bf15"
+    },
+    "cube_restack-0": {
+      "panel": "cross",
+      "keys": [
+        72441,
+        72442,
+        72443,
+        72444,
+        72445,
+        72446,
+        72447,
+        72448,
+        72449,
+        72450
+      ],
+      "policy": "results/cdef7db/programs/cube_restack-0.py",
+      "program": "parent",
+      "profile": "legacy",
+      "binding": "inherited-open-library",
+      "sha256": "02a0e862182c4786c0dbdecbdd985f2a5976d3346cd3fe964d195944f021dd8e"
+    }
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "policy": {
+    "embodiment": "libero",
+    "roles": {
+      "handle": {
+        "labels": [
+          "top drawer handle",
+          "gray horizontal drawer handle"
+        ],
+        "cameras": [
+          "robot0_eye_in_hand",
+          "agentview"
+        ],
+        "height_range_m": [
+          0.14,
+          0.23
+        ]
+      },
+      "cabinet_face": {
+        "labels": [
+          "white cabinet"
+        ],
+        "cameras": [
+          "agentview"
+        ]
+      }
+    },
+    "stages": [
+      {
+        "name": "close_drawer",
+        "op": "articulate",
+        "role": "handle",
+        "direction": [
+          0,
+          -1,
+          0
+        ],
+        "travel_m": -0.175,
+        "tip_deg": 79,
+        "close": false,
+        "minimum_displacement_m": 0.125,
+        "travel_precision_m": 0.032,
+        "front_reference_m": 0.0279,
+        "front_tolerance_m": 0.0008
+      }
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+(define (problem LIBERO_Kitchen_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language place the chocolate pudding on top of the wooden cabinet)
+  (:regions
+    (chocolate_pudding_start (:target kitchen_table) (:ranges ((-0.135 -0.174 -0.075 -0.114))) (:yaw_rotation ((0.0 0.0))))
+    (wooden_cabinet_start (:target kitchen_table) (:ranges ((-0.075 0.283 -0.057 0.301))) (:yaw_rotation ((0.0 0.0))))
+    (red_coffee_mug_start (:target kitchen_table) (:ranges ((0.053 -0.209 0.113 -0.149))) (:yaw_rotation ((0.0 0.0))))
+    (cream_cheese_start (:target kitchen_table) (:ranges ((-0.232 -0.018 -0.172 0.042))) (:yaw_rotation ((0.0 0.0))))
+    (top_side (:target wooden_cabinet_1))
+  )
+  (:fixtures
+    kitchen_table - kitchen_table
+    wooden_cabinet_1 - wooden_cabinet
+  )
+  (:objects
+    chocolate_pudding_1 - chocolate_pudding
+    red_coffee_mug_1 - red_coffee_mug
+    cream_cheese_1 - cream_cheese
+  )
+  (:obj_of_interest chocolate_pudding_1 wooden_cabinet_1)
+  (:init
+    (On chocolate_pudding_1 kitchen_table_chocolate_pudding_start)
+    (On wooden_cabinet_1 kitchen_table_wooden_cabinet_start)
+    (On red_coffee_mug_1 kitchen_table_red_coffee_mug_start)
+    (On cream_cheese_1 kitchen_table_cream_cheese_start)
+  )
+  (:goal (And (On chocolate_pudding_1 wooden_cabinet_1_top_side)))
+)

@@ -1,0 +1,18 @@
+{
+  "policy": {
+    "embodiment": "robosuite",
+    "target": "red cube",
+    "receiver": "green cube",
+    "protected": "green cube",
+    "max_error_m": 0.025,
+    "height_anchor": "center",
+    "x_quantile": 0.5,
+    "contact_depths_m": [-0.005, -0.012],
+    "approach_heights_m": [0.12, 0.10],
+    "lifts_m": [[0.16], [0.16]],
+    "receiver_offset_m": [0, 0, 0],
+    "placement": "surface",
+    "midway": false,
+    "table_offset_m": [0, 0.075, 0]
+  }
+}

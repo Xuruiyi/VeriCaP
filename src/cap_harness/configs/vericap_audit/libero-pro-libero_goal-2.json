@@ -1,0 +1,15 @@
+{
+  "bodies": {
+    "bottle": "wine_bottle_1"
+  },
+  "relations": {
+    "in_goal": [
+      "on",
+      "wine_bottle_1",
+      "wooden_cabinet_1_top_side"
+    ]
+  },
+  "stage_relations": {
+    "rotate_and_place": "in_goal"
+  }
+}

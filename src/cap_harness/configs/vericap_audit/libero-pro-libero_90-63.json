@@ -1,0 +1,32 @@
+{
+  "bodies": {
+    "upper": "akita_black_bowl_1",
+    "lower": "akita_black_bowl_2",
+    "nested": "akita_black_bowl_2"
+  },
+  "relations": {
+    "stack": [
+      "on",
+      "akita_black_bowl_1",
+      "akita_black_bowl_2"
+    ],
+    "tray": [
+      "in",
+      "akita_black_bowl_2",
+      "wooden_tray_1_contain_region"
+    ]
+  },
+  "preserve": [
+    "stack"
+  ],
+  "assemblies": {
+    "nested": ["upper", "lower"]
+  },
+  "protection_starts_at": {
+    "stack": "nest"
+  },
+  "stage_relations": {
+    "nest": "stack",
+    "transfer_nested": "tray"
+  }
+}

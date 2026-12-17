@@ -1,0 +1,80 @@
+{
+  "policy": {
+    "embodiment": "libero",
+    "roles": {
+      "pan": {
+        "labels": [
+          "frying pan"
+        ]
+      },
+      "handle": {
+        "labels": [
+          "frying pan handle"
+        ]
+      },
+      "cabinet": {
+        "labels": [
+          "wooden cabinet shelf",
+          "two tier wooden shelf"
+        ],
+        "cameras": [
+          "robot0_eye_in_hand",
+          "agentview"
+        ]
+      },
+      "roof": {
+        "labels": [
+          "wooden cabinet shelf",
+          "two tier wooden shelf"
+        ],
+        "cameras": [
+          "agentview"
+        ]
+      }
+    },
+    "stages": [
+      {
+        "name": "lift_pan",
+        "op": "pick",
+        "role": "pan",
+        "grasp": "handle",
+        "after": [],
+        "handle": "handle"
+      },
+      {
+        "name": "place_pan",
+        "op": "place",
+        "role": "pan",
+        "receiver": "cabinet",
+        "after": [
+          "lift_pan"
+        ],
+        "quantiles": [
+          0.54,
+          0.48,
+          0.95
+        ],
+        "offset_m": [
+          0,
+          0.014,
+          0.008
+        ],
+        "insertion_m": [
+          0,
+          0,
+          0
+        ],
+        "gap_m": 0.008,
+        "center_bbox": true,
+        "support_footprint": true,
+        "lift_before_transfer": true,
+        "surface_height_role": "roof",
+        "precision_m": 0.019
+      }
+    ],
+    "bind_at_start": [
+      "cabinet",
+      "roof"
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+(define (problem LIBERO_Kitchen_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language open the bottom drawer of the white cabinet without moving the red mug)
+  (:regions
+    (red_coffee_mug_start (:target kitchen_table) (:ranges ((-0.225 -0.189 -0.165 -0.129))) (:yaw_rotation ((0.0 0.0))))
+    (white_cabinet_start (:target kitchen_table) (:ranges ((0.012 0.285 0.03 0.303))) (:yaw_rotation ((0.0 0.0))))
+    (plate_start (:target kitchen_table) (:ranges ((0.113 -0.137 0.149 -0.101))) (:yaw_rotation ((0.0 0.0))))
+    (alphabet_soup_start (:target kitchen_table) (:ranges ((-0.237 0.063 -0.177 0.123))) (:yaw_rotation ((0.0 0.0))))
+    (bottom_region (:target white_cabinet_1))
+  )
+  (:fixtures
+    kitchen_table - kitchen_table
+    white_cabinet_1 - white_cabinet
+  )
+  (:objects
+    red_coffee_mug_1 - red_coffee_mug
+    plate_1 - plate
+    alphabet_soup_1 - alphabet_soup
+  )
+  (:obj_of_interest red_coffee_mug_1 white_cabinet_1)
+  (:init
+    (On red_coffee_mug_1 kitchen_table_red_coffee_mug_start)
+    (On white_cabinet_1 kitchen_table_white_cabinet_start)
+    (On plate_1 kitchen_table_plate_start)
+    (On alphabet_soup_1 kitchen_table_alphabet_soup_start)
+    (Close white_cabinet_1_bottom_region)
+  )
+  (:goal (And (Open white_cabinet_1_bottom_region)))
+)

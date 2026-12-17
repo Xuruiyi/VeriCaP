@@ -1,0 +1,27 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language put the red coffee mug on the yellow plate without moving the yellow and white mug)
+  (:regions
+    (red_coffee_mug_start (:target living_room_table) (:ranges ((-0.145 0.104 -0.085 0.164))) (:yaw_rotation ((0.0 0.0))))
+    (yellow_plate_start (:target living_room_table) (:ranges ((-0.013 -0.178 0.047 -0.118))) (:yaw_rotation ((0.0 0.0))))
+    (white_yellow_mug_start (:target living_room_table) (:ranges ((0.072 0.116 0.132 0.176))) (:yaw_rotation ((0.0 0.0))))
+    (milk_start (:target living_room_table) (:ranges ((-0.25 -0.094 -0.19 -0.034))) (:yaw_rotation ((0.0 0.0))))
+  )
+  (:fixtures
+    living_room_table - living_room_table
+  )
+  (:objects
+    red_coffee_mug_1 - red_coffee_mug
+    yellow_plate_1 - yellow_plate
+    white_yellow_mug_1 - white_yellow_mug
+    milk_1 - milk
+  )
+  (:obj_of_interest red_coffee_mug_1 yellow_plate_1 white_yellow_mug_1)
+  (:init
+    (On red_coffee_mug_1 living_room_table_red_coffee_mug_start)
+    (On yellow_plate_1 living_room_table_yellow_plate_start)
+    (On white_yellow_mug_1 living_room_table_white_yellow_mug_start)
+    (On milk_1 living_room_table_milk_start)
+  )
+  (:goal (And (On red_coffee_mug_1 yellow_plate_1)))
+)

@@ -1,0 +1,44 @@
+{
+  "by_arm": {
+    "a": {
+      "n": 50,
+      "moved": 50,
+      "unknown": 0,
+      "first": 46,
+      "stop": 46,
+      "stable": 46,
+      "passed": 44,
+      "lost": 2,
+      "lost_ticks": 3,
+      "steps": 32521,
+      "replay_steps": 32521,
+      "reset_cycles": 1000,
+      "scoring_cycles": 500,
+      "cycles": 66542
+    },
+    "b": {
+      "n": 50,
+      "moved": 50,
+      "unknown": 0,
+      "first": 48,
+      "stop": 48,
+      "stable": 48,
+      "passed": 47,
+      "lost": 1,
+      "lost_ticks": 1,
+      "steps": 32221,
+      "replay_steps": 32221,
+      "reset_cycles": 1000,
+      "scoring_cycles": 500,
+      "cycles": 65942
+    }
+  },
+  "pairs": {
+    "11": 43,
+    "00": 2,
+    "01": 4,
+    "10": 1
+  },
+  "identical": 20,
+  "same_profile": 20
+}

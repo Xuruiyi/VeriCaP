@@ -1,0 +1,28 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language put the red mug into the wooden tray)
+  (:regions
+    (red_coffee_mug_start (:target living_room_table) (:ranges ((-0.156 0.088 -0.096 0.148))) (:yaw_rotation ((0.0 0.0))))
+    (wooden_tray_start (:target living_room_table) (:ranges ((-0.006 -0.22 0.03 -0.184))) (:yaw_rotation ((0.0 0.0))))
+    (porcelain_mug_start (:target living_room_table) (:ranges ((0.081 0.102 0.141 0.162))) (:yaw_rotation ((0.0 0.0))))
+    (butter_start (:target living_room_table) (:ranges ((-0.2 -0.086 -0.14 -0.026))) (:yaw_rotation ((0.0 0.0))))
+    (contain_region (:target wooden_tray_1))
+  )
+  (:fixtures
+    living_room_table - living_room_table
+  )
+  (:objects
+    red_coffee_mug_1 - red_coffee_mug
+    wooden_tray_1 - wooden_tray
+    porcelain_mug_1 - porcelain_mug
+    butter_1 - butter
+  )
+  (:obj_of_interest red_coffee_mug_1 wooden_tray_1)
+  (:init
+    (On red_coffee_mug_1 living_room_table_red_coffee_mug_start)
+    (On wooden_tray_1 living_room_table_wooden_tray_start)
+    (On porcelain_mug_1 living_room_table_porcelain_mug_start)
+    (On butter_1 living_room_table_butter_start)
+  )
+  (:goal (And (In red_coffee_mug_1 wooden_tray_1_contain_region)))
+)

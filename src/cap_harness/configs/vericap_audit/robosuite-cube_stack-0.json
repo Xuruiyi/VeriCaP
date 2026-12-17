@@ -1,0 +1,7 @@
+{
+  "target": "cubeA",
+  "receiver": "cubeB",
+  "protected": "cubeB",
+  "original_support_geom": "table_collision",
+  "predicate": "stack"
+}

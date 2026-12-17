@@ -1,0 +1,28 @@
+(define (problem LIBERO_Living_Room_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language put the butter on the plate and the carton of milk in the wooden tray)
+  (:regions
+    (butter_start (:target living_room_table) (:ranges ((-0.163 -0.132 -0.103 -0.072))) (:yaw_rotation ((0.0 0.0))))
+    (wooden_tray_start (:target living_room_table) (:ranges ((0.07 0.165 0.106 0.201))) (:yaw_rotation ((0.0 0.0))))
+    (milk_start (:target living_room_table) (:ranges ((0.076 -0.19 0.136 -0.13))) (:yaw_rotation ((0.0 0.0))))
+    (plate_start (:target living_room_table) (:ranges ((-0.213 0.136 -0.177 0.172))) (:yaw_rotation ((0.0 0.0))))
+    (contain_region (:target wooden_tray_1))
+  )
+  (:fixtures
+    living_room_table - living_room_table
+  )
+  (:objects
+    butter_1 - butter
+    wooden_tray_1 - wooden_tray
+    milk_1 - milk
+    plate_1 - plate
+  )
+  (:obj_of_interest butter_1 wooden_tray_1 milk_1 plate_1)
+  (:init
+    (On butter_1 living_room_table_butter_start)
+    (On wooden_tray_1 living_room_table_wooden_tray_start)
+    (On milk_1 living_room_table_milk_start)
+    (On plate_1 living_room_table_plate_start)
+  )
+  (:goal (And (On butter_1 plate_1) (In milk_1 wooden_tray_1_contain_region)))
+)

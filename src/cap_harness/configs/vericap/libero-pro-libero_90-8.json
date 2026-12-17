@@ -1,0 +1,156 @@
+{
+  "policy": {
+    "embodiment": "libero",
+    "roles": {
+      "handle": {
+        "labels": [
+          "top drawer handle",
+          "gray horizontal drawer handle"
+        ],
+        "height_range_m": [
+          0.14,
+          0.23
+        ]
+      },
+      "bowl": {
+        "labels": [
+          "black bowl"
+        ]
+      },
+      "interior": {
+        "labels": [
+          "interior of open top drawer",
+          "open top drawer"
+        ]
+      }
+    },
+    "stages": [
+      {
+        "name": "pick_for_clearance",
+        "op": "pick",
+        "role": "bowl",
+        "grasp": "rim"
+      },
+      {
+        "name": "stage_bowl_away",
+        "op": "place",
+        "role": "bowl",
+        "after": [
+          "pick_for_clearance"
+        ],
+        "park_offset_m": [
+          -0.125,
+          0.12,
+          0
+        ],
+        "gap_m": 0.009,
+        "precision_m": 0.022
+      },
+      {
+        "name": "open_drawer",
+        "op": "articulate",
+        "role": "handle",
+        "direction": [
+          0,
+          1,
+          0
+        ],
+        "travel_m": 0.192,
+        "tip_deg": -90,
+        "close": true,
+        "quantiles": [
+          0.5,
+          0.4,
+          0.63
+        ],
+        "minimum_displacement_m": 0.134,
+        "travel_precision_m": 0.033,
+        "after": [
+          "stage_bowl_away"
+        ]
+      },
+      {
+        "name": "lift_bowl",
+        "op": "pick",
+        "role": "bowl",
+        "grasp": "rim",
+        "after": [
+          "open_drawer"
+        ],
+        "protect": [
+          "open_drawer"
+        ],
+        "near_relation": "stage_bowl_away",
+        "candidates": {
+          "old": {},
+          "new": {
+            "lift_height_m": 0.105,
+            "suffix_transfer_clearance_m": 0.075
+          }
+        },
+        "requirement": {
+          "handoff_error_m": 0.039,
+          "protect": true,
+          "protected_role": "open_drawer",
+          "target_relation": "drawer_drop",
+          "suffix_ticks": 220
+        }
+      },
+      {
+        "name": "put_in_drawer",
+        "op": "place",
+        "role": "bowl",
+        "receiver": "interior",
+        "after": [
+          "lift_bowl"
+        ],
+        "near_relation": "open_drawer",
+        "quantiles": [
+          0.5,
+          0.43,
+          0.28
+        ],
+        "offset_m": [
+          0,
+          -0.018,
+          0.012
+        ],
+        "protect": [
+          "open_drawer"
+        ],
+        "relative_goal_m": [
+          0,
+          -0.05,
+          0.023
+        ],
+        "precision_m": 0.02,
+        "gap_m": 0.009,
+        "lift_before_transfer": true,
+        "witness_xy_m": 0.055,
+        "witness_bottom_m": [
+          -0.08,
+          0.02
+        ]
+      }
+    ],
+    "caller_requirements": {
+      "bounded": {
+        "remaining_ticks": 540,
+        "suffix_ticks": 260,
+        "handoff_error_m": 0.035
+      },
+      "tight": {
+        "remaining_ticks": 470,
+        "suffix_ticks": 225
+      },
+      "held_out": {
+        "remaining_ticks": 470,
+        "suffix_ticks": 225,
+        "handoff_error_m": 0.035
+      }
+    },
+    "bind_at_start": [
+      "handle"
+    ]
+  }
+}

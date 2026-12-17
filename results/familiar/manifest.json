@@ -1,0 +1,106 @@
+{
+  "benchmark": "LIBERO-Pro",
+  "date": "2026-12-16",
+  "scoring": "vericap-common-ten-v2",
+  "settlement_ticks": 10,
+  "step_limit": 2200,
+  "tool_profile": "legacy",
+  "tasks": {
+    "libero_90-8": {
+      "seeds": [
+        101061,
+        101062,
+        101063,
+        101064,
+        101065,
+        101066,
+        101067,
+        101068,
+        101069,
+        101070
+      ],
+      "program": "examples/vericap/stage2a_contract.py",
+      "profiles": {
+        "A": "paired_00",
+        "B": "paired_01"
+      }
+    },
+    "libero_90-28": {
+      "seeds": [
+        101161,
+        101162,
+        101163,
+        101164,
+        101165,
+        101166,
+        101167,
+        101168,
+        101169,
+        101170
+      ],
+      "program": "examples/vericap/stage2a_contract.py",
+      "profiles": {
+        "A": "paired_00",
+        "B": "paired_00"
+      }
+    },
+    "libero_90-40": {
+      "seeds": [
+        101261,
+        101262,
+        101263,
+        101264,
+        101265,
+        101266,
+        101267,
+        101268,
+        101269,
+        101270
+      ],
+      "program": "examples/vericap/stage2a_contract.py",
+      "profiles": {
+        "A": "paired_00",
+        "B": "fixed36"
+      }
+    },
+    "libero_90-63": {
+      "seeds": [
+        101361,
+        101362,
+        101363,
+        101364,
+        101365,
+        101366,
+        101367,
+        101368,
+        101369,
+        101370
+      ],
+      "program": "examples/vericap/stage2a_contract.py",
+      "profiles": {
+        "A": "paired_00",
+        "B": "nested_lift"
+      }
+    },
+    "libero_goal-2": {
+      "seeds": [
+        101461,
+        101462,
+        101463,
+        101464,
+        101465,
+        101466,
+        101467,
+        101468,
+        101469,
+        101470
+      ],
+      "program": "results/cdef7db/programs/libero_goal-2.py",
+      "profiles": {
+        "A": "parent",
+        "B": "parent"
+      }
+    }
+  },
+  "source_snapshot": "fa9297b1d5825b4a344e34c022e89b14e1b62b54"
+}

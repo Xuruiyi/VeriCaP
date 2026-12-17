@@ -1,17 +1,16 @@
 /**
  * VeriCaP Project Website — Evaluation Data, 800-Slot Acceptance Matrix & Multi-View Video Manifest
  * ================================================================================================
- * Benchmarks covered (950 independent formal/confirmation layouts + 55 tasks with multi-view videos):
+ * Benchmarks covered (900 independent formal/confirmation layouts + 50 tasks with multi-view videos):
  *   - LIBERO 40-Task Full Suite (r01): 796/800 (99.5%, 40/40 tasks qualified, 0 protection breaches)
  *       * LIBERO-10 (Long):            200/200 (100.0%)
  *       * LIBERO-Goal:                 200/200 (100.0%)
  *       * LIBERO-Object:               200/200 (100.0%)
  *       * LIBERO-Spatial:              196/200 (98.0%)
- *   - Pos (Familiar Paired, Pro):       47/50  (94.0%)
  *   - Task (Unseen First-Shot):         47/50  (94.0%)
  *   - Cross-Benchmark (Robosuite):      45/50  (90.0%)
  *
- * All 127 videos are self-contained H.264 (+faststart) 20 Hz 800x512 clips inside assets/videos/.
+ * All 115 videos are self-contained H.264 (+faststart) 20 Hz 800x512 clips inside assets/videos/.
  */
 
 window.VERICAP_DATA = {
@@ -470,7 +469,7 @@ window.VERICAP_DATA = {
       "seed": "r01 Slot 0 · Seed 1033007204",
       "steps": "482 steps (24.1 s)",
       "program": "frozen r01 · gate v01Kitchen (10/10)",
-      "summary": "Shared registered scope with the earlier LIBERO-Pro five-task benchmark (evaluated here strictly on 20 brand-new unseen layouts); places the wine bottle stably atop the cabinet.",
+      "summary": "Applies calibrated side-approach bottle-neck axis estimation and high-elevation placement to seat the wine bottle stably atop the wooden cabinet across all 20 fresh r01 layouts.",
       "thumb": "assets/thumbs/l40_14.jpg",
       "cameras": [
         {
@@ -1136,136 +1135,6 @@ window.VERICAP_DATA = {
       ]
     },
     {
-      "id": "pos_drawer_bowl",
-      "suite": "pos",
-      "suiteLabel": "Pos · Paired (Pro)",
-      "codeId": "libero_90-8",
-      "title": "Open top drawer & place bowl inside",
-      "shortTitle": "Drawer Bowl Placement",
-      "passRate": "10/10 (100%)",
-      "seed": "Key 101061",
-      "steps": "1,296 steps (64.8 s)",
-      "program": "paired_01 · contact tracking",
-      "summary": "Opens the top cabinet drawer, maintains ≥19.95 mm opening margin across all 10 novel layouts, and places the bowl stably inside.",
-      "thumb": "assets/thumbs/pos_drawer_bowl.jpg",
-      "cameras": [
-        {
-          "name": "External View (agentview)",
-          "src": "assets/videos/pos_drawer_bowl_ext.mp4",
-          "tag": "20 Hz · Public RGB-D"
-        },
-        {
-          "name": "Wrist View (eye_in_hand)",
-          "src": "assets/videos/pos_drawer_bowl_wrist.mp4",
-          "tag": "20 Hz · Wrist Camera"
-        }
-      ]
-    },
-    {
-      "id": "pos_close_drawer",
-      "suite": "pos",
-      "suiteLabel": "Pos · Paired (Pro)",
-      "codeId": "libero_90-28",
-      "title": "Close the top drawer of the cabinet",
-      "shortTitle": "Close Top Drawer",
-      "passRate": "8/10 (80%)",
-      "seed": "Key 101161",
-      "steps": "287 steps (14.4 s)",
-      "program": "paired_00 · verified withdraw",
-      "summary": "Engages drawer handle via calibrated tool frame, pushes to closure, and executes verified clean withdrawal (10/10 with precision-close in follow-up contact study).",
-      "thumb": "assets/thumbs/pos_close_drawer.jpg",
-      "cameras": [
-        {
-          "name": "External View (agentview)",
-          "src": "assets/videos/pos_close_drawer_ext.mp4",
-          "tag": "20 Hz · Public RGB-D"
-        },
-        {
-          "name": "Wrist View (eye_in_hand)",
-          "src": "assets/videos/pos_close_drawer_wrist.mp4",
-          "tag": "20 Hz · Wrist Camera"
-        }
-      ]
-    },
-    {
-      "id": "pos_pan_shelf",
-      "suite": "pos",
-      "suiteLabel": "Pos · Paired (Pro)",
-      "codeId": "libero_90-40",
-      "title": "Put the frying pan on the cabinet shelf",
-      "shortTitle": "Frying Pan on Shelf",
-      "passRate": "10/10 (100%)",
-      "seed": "Key 101266",
-      "steps": "433 steps (21.7 s)",
-      "program": "fixed36 · +36 mm lateral offset",
-      "summary": "Fixed +36 mm lateral clearance rescues both baseline insertion timeouts (180 ticks → 13 ticks) while preserving all 8 prior successes.",
-      "thumb": "assets/thumbs/pos_pan_shelf.jpg",
-      "cameras": [
-        {
-          "name": "External View (agentview)",
-          "src": "assets/videos/pos_pan_shelf_ext.mp4",
-          "tag": "20 Hz · Rescued Key"
-        },
-        {
-          "name": "Wrist View (eye_in_hand)",
-          "src": "assets/videos/pos_pan_shelf_wrist.mp4",
-          "tag": "20 Hz · Wrist Camera"
-        }
-      ]
-    },
-    {
-      "id": "pos_nested_bowls",
-      "suite": "pos",
-      "suiteLabel": "Pos · Paired (Pro)",
-      "codeId": "libero_90-63",
-      "title": "Stack nested bowls and place on plate",
-      "shortTitle": "Nested Bowls to Plate",
-      "passRate": "9/10 (90%)",
-      "seed": "Key 101364",
-      "steps": "651 steps (32.6 s)",
-      "program": "nested_lift · lift-stage tracking",
-      "summary": "Lift-stage tracking halves median lateral drift from 15.24 mm to 7.42 mm, preserving continuous bowl-in-bowl protection during transfer.",
-      "thumb": "assets/thumbs/pos_nested_bowls.jpg",
-      "cameras": [
-        {
-          "name": "External View (agentview)",
-          "src": "assets/videos/pos_nested_bowls_ext.mp4",
-          "tag": "20 Hz · Rescued Key"
-        },
-        {
-          "name": "Wrist View (eye_in_hand)",
-          "src": "assets/videos/pos_nested_bowls_wrist.mp4",
-          "tag": "20 Hz · Wrist Camera"
-        }
-      ]
-    },
-    {
-      "id": "pos_wine_cabinet",
-      "suite": "pos",
-      "suiteLabel": "Pos · Paired (Pro)",
-      "codeId": "libero_goal-2",
-      "title": "Put the wine bottle on top of the cabinet",
-      "shortTitle": "Wine Bottle on Cabinet",
-      "passRate": "10/10 (100%)",
-      "seed": "Key 101461",
-      "steps": "471 steps (23.6 s)",
-      "program": "frozen open draft · calibrated",
-      "summary": "Consistent side-approach bottle grasping and high-elevation placement on top of the cabinet across all 10 novel initial states.",
-      "thumb": "assets/thumbs/pos_wine_cabinet.jpg",
-      "cameras": [
-        {
-          "name": "External View (agentview)",
-          "src": "assets/videos/pos_wine_cabinet_ext.mp4",
-          "tag": "20 Hz · Public RGB-D"
-        },
-        {
-          "name": "Wrist View (eye_in_hand)",
-          "src": "assets/videos/pos_wine_cabinet_wrist.mp4",
-          "tag": "20 Hz · Wrist Camera"
-        }
-      ]
-    },
-    {
       "id": "task_ketchup_plate",
       "suite": "task",
       "suiteLabel": "Task · Unseen",
@@ -1533,38 +1402,38 @@ window.VERICAP_DATA = {
   ],
   "auditDemo": {
     "title": "Watch how independent verification filters false positives.",
-    "note": "Real counts from VeriCaP's LIBERO-40 development audit (909 runs), unified frozen r01 acceptance (800 novel layouts), and 150-layout three-panel confirmation. Independent physical replay caught 44 hidden false positives during development; after fixing and freezing, r01 achieved 796/800 with zero Tier-1→Tier-4 drop and 0 protection breaches.",
+    "note": "Real counts from VeriCaP's LIBERO-40 development audit (909 runs), all 13 pre-freeze validation panels (1,340 runs), and unified frozen r01 acceptance (800 novel layouts). Independent physical replay caught 44 hidden false positives during development and 3 during validation; after fixing and freezing, r01 achieved 796/800 with zero Tier-1→Tier-4 drop and 0 protection breaches.",
     "stages": [
       {
         "pct": 25,
         "label": "Tier 1 · Native First-Hit",
         "r01": "796 / 800 (99.5%)",
+        "val": "1,319 / 1,340 (98.4%)",
         "dev": "799 / 909 (87.9%)",
-        "cdef": "138 / 150 (92.0%)",
         "desc": "Checks whether the simulator goal predicate turned true at least once anywhere during execution—even if the object later slipped, bounced, or disturbed a protected object."
       },
       {
         "pct": 50,
         "label": "Tier 2 · Terminal Stop State",
         "r01": "796 / 800 (99.5%)",
+        "val": "1,319 / 1,340 (98.4%)",
         "dev": "794 / 909 (87.3%)",
-        "cdef": "137 / 150 (91.3%)",
         "desc": "Requires the native goal predicate to remain satisfied at the final policy tick, filtering transient mid-trajectory touches."
       },
       {
         "pct": 75,
         "label": "Tier 3 · +10-Tick Settled Stability",
         "r01": "796 / 800 (99.5%)",
+        "val": "1,319 / 1,340 (98.4%)",
         "dev": "793 / 909 (87.2%)",
-        "cdef": "137 / 150 (91.3%)",
         "desc": "Replays exact issued controls in an isolated simulator process from s₀ and holds zero-delta joints for 10 extra physics ticks to ensure objects do not roll, bounce, or tip."
       },
       {
         "pct": 100,
         "label": "Tier 4 · Independent Physical Obligations",
         "r01": "796 / 800 (99.5%)",
+        "val": "1,316 / 1,340 (98.2%)",
         "dev": "755 / 909 (83.1%)",
-        "cdef": "134 / 150 (89.3%)",
         "desc": "Verifies clean release, ≥50% direct target-surface weight support across every settling tick, prerequisite retention (open drawers, active stove), and continuous distractor protection (≤2 cm / ≤15°)."
       }
     ]
@@ -2295,10 +2164,10 @@ window.VERICAP_DATA = {
         ]
       },
       "overall": {
-        "title": "System Comparison Across LIBERO-40 & Three-Panel Benchmarks (%)",
-        "scope": "LIBERO 40-Task (800 layouts) + Pos Paired (50) + Task Unseen (50) + Cross-Benchmark Robosuite (50)",
+        "title": "System Comparison Across LIBERO-40, Unseen Tasks & Robosuite (%)",
+        "scope": "LIBERO 40-Task (800 layouts) + Task Unseen (50) + Cross-Benchmark Robosuite (50) = 900 layouts",
         "defaultSort": "libero40",
-        "protocol": "All VeriCaP entries report full-denominator independent replay pass rates: 99.5% (796/800) on the full 40-task LIBERO benchmark, 94.0% (47/50) on Pos paired LIBERO-Pro, 94.0% (47/50) on newly composed unseen LIBERO tasks, and 90.0% (45/50) on Robosuite cross-benchmark transfer. Comparable baseline scores for LLM-LIBERO, RPent, ASPIRE, and OpenPI π₀.₅ under identical physical replay obligations are withheld pending final paper release.",
+        "protocol": "All VeriCaP entries report full-denominator independent replay pass rates: 99.5% (796/800) on the full 40-task LIBERO benchmark, 94.0% (47/50) on newly composed unseen LIBERO tasks, and 90.0% (45/50) on Robosuite cross-benchmark transfer. Comparable baseline scores for LLM-LIBERO, RPent, ASPIRE, and OpenPI π₀.₅ under identical physical replay obligations are withheld pending final paper release.",
         "columns": [
           {
             "key": "method",
@@ -2313,11 +2182,6 @@ window.VERICAP_DATA = {
           {
             "key": "libero40",
             "label": "LIBERO-40 (800)",
-            "type": "num"
-          },
-          {
-            "key": "pos",
-            "label": "Pos Paired (50)",
             "type": "num"
           },
           {
@@ -2336,7 +2200,6 @@ window.VERICAP_DATA = {
             "method": "VeriCaP (Ours)",
             "setting": "Frozen 20 Hz RGB-D code · independent replay",
             "libero40": 99.5,
-            "pos": 94.0,
             "task": 94.0,
             "cross": 90.0,
             "isOurs": true
@@ -2345,7 +2208,6 @@ window.VERICAP_DATA = {
             "method": "LLM-LIBERO",
             "setting": "Bridge · OSC_POSE",
             "libero40": null,
-            "pos": null,
             "task": null,
             "cross": null
           },
@@ -2353,7 +2215,6 @@ window.VERICAP_DATA = {
             "method": "RPent",
             "setting": "5-step replanning · OSC_POSE",
             "libero40": null,
-            "pos": null,
             "task": null,
             "cross": null
           },
@@ -2361,7 +2222,6 @@ window.VERICAP_DATA = {
             "method": "ASPIRE",
             "setting": "Locked baseline · equal-budget CaP",
             "libero40": null,
-            "pos": null,
             "task": null,
             "cross": null
           },
@@ -2369,90 +2229,8 @@ window.VERICAP_DATA = {
             "method": "OpenPI π₀.₅",
             "setting": "Direct VLA policy · OSC_POSE",
             "libero40": null,
-            "pos": null,
             "task": null,
             "cross": null
-          }
-        ]
-      },
-      "pos": {
-        "title": "Pos (LIBERO-Pro Familiar Paired Study) — 47 / 50 (94.0%)",
-        "scope": "5 familiar LIBERO-Pro tasks × 10 novel layouts · Portfolio A vs Portfolio B",
-        "defaultSort": "armB",
-        "protocol": "Same 50 novel initial states evaluated identically across Portfolio A (44/50 = 88%, 32,521 steps) and Portfolio B (47/50 = 94%, 32,221 steps): 43 both-win, 4 B-only rescues, 1 B-only protection loss, 2 both-fail. In the follow-up contact-control study (ce0bccd), Close Top Drawer reached 10/10 on fresh layouts (46/50 overall across both arms).",
-        "columns": [
-          {
-            "key": "method",
-            "label": "Task",
-            "type": "text"
-          },
-          {
-            "key": "setting",
-            "label": "Portfolio B Mechanism",
-            "type": "text"
-          },
-          {
-            "key": "armA",
-            "label": "Portfolio A",
-            "type": "num"
-          },
-          {
-            "key": "armB",
-            "label": "VeriCaP B",
-            "type": "num"
-          },
-          {
-            "key": "rescues",
-            "label": "Net Rescue",
-            "type": "text"
-          },
-          {
-            "key": "stepsB",
-            "label": "Steps (10 keys)",
-            "type": "num",
-            "suffix": ""
-          }
-        ],
-        "rows": [
-          {
-            "method": "libero_90-8 · Open drawer & bowl",
-            "setting": "Contact-stage tracking",
-            "armA": 100.0,
-            "armB": 100.0,
-            "rescues": "0 (margin 3.2→20.0 mm)",
-            "stepsB": 12938
-          },
-          {
-            "method": "libero_90-40 · Pan on shelf",
-            "setting": "Fixed +36 mm lateral offset",
-            "armA": 80.0,
-            "armB": 100.0,
-            "rescues": "+2 rescues, 0 loss",
-            "stepsB": 4381
-          },
-          {
-            "method": "libero_goal-2 · Wine on cabinet",
-            "setting": "Frozen open draft",
-            "armA": 100.0,
-            "armB": 100.0,
-            "rescues": "0 (10/10 held)",
-            "stepsB": 4951
-          },
-          {
-            "method": "libero_90-63 · Nested bowls",
-            "setting": "Lift-stage tracking",
-            "armA": 80.0,
-            "armB": 90.0,
-            "rescues": "+2 rescues, -1 loss",
-            "stepsB": 6254
-          },
-          {
-            "method": "libero_90-28 · Close top drawer",
-            "setting": "Baseline withdraw",
-            "armA": 80.0,
-            "armB": 80.0,
-            "rescues": "0 (10/10 in contact)",
-            "stepsB": 3697
           }
         ]
       },
@@ -8365,64 +8143,33 @@ window.VERICAP_DATA = {
       ]
     },
     {
-      "id": "pan_rescue",
-      "tab": "Pan on Shelf · Key 101266",
-      "eyebrow": "PAIRED SAME-SEED RESCUE · LIBERO_90-40",
-      "title": "From 180-tick insertion timeout to clean 13-tick placement.",
-      "description": "On identical initial state Key 101266, the baseline policy (Portfolio A) stalls at the cabinet shelf opening with a 0.0355 rad joint residual until exhausting its 180-tick insertion cap. Applying the verified +36 mm lateral clearance offset (Portfolio B) clears the shelf lip cleanly, drops tick-12 residual to 0.0164 rad, and raises Pan-on-Shelf to 10/10 with zero regressions.",
-      "baselineVideo": "assets/videos/pos_pan_shelf_base_ext.mp4",
-      "baselinePoster": "assets/thumbs/pos_pan_shelf_base.jpg",
-      "baselineLabel": "Baseline (Portfolio A) · Timeout FAIL",
-      "oursVideo": "assets/videos/pos_pan_shelf_ext.mp4",
-      "oursPoster": "assets/thumbs/pos_pan_shelf.jpg",
-      "oursLabel": "VeriCaP (Portfolio B) · Verified PASS",
+      "id": "rim_transfer_32",
+      "tab": "+13 mm Transfer · Task 32 Ramekin",
+      "eyebrow": "CROSS-TASK EXPERIENCE TRANSFER · LIBERO_SPATIAL:5 (SEED 20720000)",
+      "title": "Rescuing elevated bowl-to-plate placement with zero regressions.",
+      "description": "On Task #32 (Pick up the black bowl on the ramekin and place it on the plate, Seed 20720000), the same exported +13 mm parameter keeps the lift and transit trajectory bit-identical until placement descent (tick 352), preventing rim pinning and completing verified release and plate support in 453 ticks instead of stalling at 531.",
+      "baselineVideo": "assets/videos/l40_xfer_32_base_ext.mp4",
+      "baselinePoster": "assets/thumbs/l40_xfer_32_base.jpg",
+      "baselineLabel": "Baseline (bowls01) · Rim-Pinning FAIL",
+      "oursVideo": "assets/videos/l40_xfer_32_ours_ext.mp4",
+      "oursPoster": "assets/thumbs/l40_xfer_32_ours.jpg",
+      "oursLabel": "Transferred (+13 mm) · Verified PASS",
       "metrics": [
-        {
-          "k": "Insertion Ticks",
-          "v": "180 → 13 ticks"
-        },
-        {
-          "k": "Tick-12 Residual",
-          "v": "0.0355 → 0.0164 rad"
-        },
         {
           "k": "First Control Fork",
-          "v": "Tick 234 (verified)"
+          "v": "Tick 352 (exact)"
         },
         {
-          "k": "Task Panel Score",
-          "v": "8/10 → 10/10"
-        }
-      ]
-    },
-    {
-      "id": "bowl_rescue",
-      "tab": "Nested Bowls · Key 101364",
-      "eyebrow": "PAIRED SAME-SEED RESCUE · LIBERO_90-63",
-      "title": "Halving lift drift to preserve continuous protection.",
-      "description": "On Key 101364, the baseline policy passes the native terminal goal check—yet independent physics replay reveals the stacked bowls lost contact at tick 586 during descent (15.90 mm lift drift). VeriCaP's lift-stage tracking cuts drift in half to 7.58 mm (median 15.24 → 7.42 mm across all 10 keys), keeping continuous nesting intact from lift to plate release.",
-      "baselineVideo": "assets/videos/pos_nested_bowls_base_ext.mp4",
-      "baselinePoster": "assets/thumbs/pos_nested_bowls_base.jpg",
-      "baselineLabel": "Baseline (Portfolio A) · Protection Loss",
-      "oursVideo": "assets/videos/pos_nested_bowls_ext.mp4",
-      "oursPoster": "assets/thumbs/pos_nested_bowls.jpg",
-      "oursLabel": "VeriCaP (Portfolio B) · Verified PASS",
-      "metrics": [
-        {
-          "k": "Max Lift Drift",
-          "v": "15.90 → 7.58 mm"
+          "k": "Episode Steps",
+          "v": "531 → 453 ticks"
         },
         {
-          "k": "10-Seed Median Drift",
-          "v": "15.24 → 7.42 mm"
+          "k": "12-Task Paired Gain",
+          "v": "5/12 → 12/12 (+7)"
         },
         {
-          "k": "Protection Violations",
-          "v": "1 tick (586) → 0"
-        },
-        {
-          "k": "Task Panel Score",
-          "v": "8/10 → 9/10"
+          "k": "Regressions / Breaches",
+          "v": "0 / 0"
         }
       ]
     }
@@ -8457,12 +8204,6 @@ window.VERICAP_DATA = {
       "value": 99.5,
       "ours": true,
       "detail": "796/800"
-    },
-    {
-      "label": "Pos · Paired Pro (50)",
-      "value": 94.0,
-      "ours": false,
-      "detail": "47/50"
     },
     {
       "label": "Task · Unseen Novel (50)",

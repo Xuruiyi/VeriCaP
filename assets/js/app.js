@@ -253,8 +253,8 @@
               <small>TIER 0${idx + 1}</small>
               <strong>${esc(st.label.split(" · ")[1])}</strong>
               <span>r01 (800): <b>${esc(st.r01)}</b></span>
+              <span>All Val (1,340): ${esc(st.val)}</span>
               <span>Dev (909): ${esc(st.dev)}</span>
-              <span>3-Panel (150): ${esc(st.cdef)}</span>
             </div>`;
         })
         .join("");
@@ -821,7 +821,7 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 7. Multi-Camera Video Explorer (#demos) — 55 Tasks across 7 Suites
+   * 7. Multi-Camera Video Explorer (#demos) — 50 Tasks across 6 Suites
    * ------------------------------------------------------------------------ */
   function initVideoExplorer() {
     const suiteNames = {
@@ -829,7 +829,6 @@
       l40_goal: "LIBERO-GOAL (100% · 200/200)",
       l40_object: "LIBERO-OBJECT (100% · 200/200)",
       l40_spatial: "LIBERO-SPATIAL (98% · 196/200)",
-      pos: "POS · PAIRED LIBERO-PRO (94% · 47/50)",
       task: "TASK · UNSEEN FIRST-SHOT (94% · 47/50)",
       cross: "CROSS-BENCHMARK · ROBOSUITE (90% · 45/50)",
     };

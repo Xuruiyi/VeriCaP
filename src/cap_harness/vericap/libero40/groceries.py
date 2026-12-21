@@ -15,7 +15,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .bowls_vision import find_bowls
-from .motion import down
+from .motion import down, release_for_retreat
 
 TASKS = {
     4: ("alphabet_soup", "cream_cheese"),
@@ -41,6 +41,12 @@ class Package:
     kind: str
     top: np.ndarray
     span: np.ndarray
+
+
+@dataclass(frozen=True)
+class CarryCorrection:
+    transit: np.ndarray
+    release: np.ndarray
 
 
 def _clusters(points, colors, *, bridge):
@@ -121,7 +127,12 @@ def _identify(points, colors, plane):
         if h < 0.131:
             label = "bbq_sauce"
         else:
-            label = "salad_dressing" if np.mean(g[high] - r[high]) > 15 else "ketchup"
+            # A shaded green cap can have fewer than 15 counts of absolute
+            # contrast. Require a green majority against both other channels.
+            green_cap = (g[high] > 1.45 * r[high]) & (g[high] > 1.35 * b[high])
+            green_cap &= g[high] >= 7
+            dressing = np.mean(g[high] - r[high]) > 15 or np.mean(green_cap) > .60
+            label = "salad_dressing" if dressing else "ketchup"
         return Package(label, "bottle", top, span)
     return None
 
@@ -331,8 +342,19 @@ def _check_withdrawal(bot, aim, high, orientation):
     return remaining is None
 
 
-def _transport(bot, part, destination, landing, cloud):
-    grasp, orientation, risk = _grasp(part, cloud)
+def _transport(
+    bot,
+    part,
+    destination,
+    landing,
+    cloud,
+    *,
+    grasp_plan=None,
+    on_lift=None,
+    place_orientation=None,
+):
+    grasp, orientation, risk = _grasp(part, cloud) if grasp_plan is None else grasp_plan
+    target_orientation = orientation if place_orientation is None else place_orientation
     # Maintain the measured relative position when gripping off centre to
     # clear an obstacle. Account for the taller payload beneath a bottle cap.
     travel = (
@@ -340,7 +362,13 @@ def _transport(bot, part, destination, landing, cloud):
     )
     travel = max(travel, 0.218, part.top[2] + 0.078)
     source_above = np.r_[grasp[:2], travel]
-    aim = np.r_[destination[:2] + grasp[:2] - part.top[:2], destination[2] + landing]
+    if place_orientation is None:
+        aim_xy = destination[:2] + grasp[:2] - part.top[:2]
+    else:
+        rel_rot = target_orientation @ orientation.T
+        offset_world = rel_rot @ np.r_[grasp[:2] - part.top[:2], 0.0]
+        aim_xy = destination[:2] + offset_world[:2]
+    aim = np.r_[aim_xy, destination[2] + landing]
     target_above = np.r_[aim[:2], travel]
     bot.event(
         "grocery_plan",
@@ -351,6 +379,7 @@ def _transport(bot, part, destination, landing, cloud):
         clearance_points=risk,
         destination=destination,
         aim=aim,
+        rotated_place=place_orientation is not None,
     )
     if not bot.move(source_above, orientation):
         return False
@@ -358,7 +387,9 @@ def _transport(bot, part, destination, landing, cloud):
         return False
     if not bot.move(grasp, orientation, speed=0.003, tol=0.0009):
         if np.linalg.norm(bot.p - grasp) > 0.004:
+            bot.move(source_above, orientation, speed=0.008)
             return False
+    empty = getattr(bot, "width", None)
     closed = bot.close(18)
     if closed < 0.08:
         bot.event("empty_grasp", item=part.name, width=closed)
@@ -370,21 +401,32 @@ def _transport(bot, part, destination, landing, cloud):
         return False
     if not bot.move(source_above, orientation, speed=0.008):
         return False
-    if not bot.move(target_above, orientation, speed=0.007):
+    if on_lift is not None:
+        correction = on_lift(part, grasp, aim, target_above, target_orientation)
+        if correction is None:
+            return False
+        if isinstance(correction, CarryCorrection):
+            aim = aim + correction.release
+            target_above = target_above + correction.transit
+        else:
+            aim = aim + correction
+            target_above = target_above + correction
+    if not bot.move(target_above, target_orientation, speed=0.007):
         return False
     if bot.width < closed * 0.60:
         bot.event("lost_grasp", item=part.name, width=bot.width, at_close=closed)
         return False
-    if not bot.move(aim, orientation, speed=0.005, tol=0.0015):
+    if not bot.move(aim, target_orientation, speed=0.005, tol=0.0015):
         if np.linalg.norm(bot.p - aim) > 0.008:
             return False
     bot.hold(4)
-    bot.open(18)
-    if not bot.move(target_above, orientation, speed=0.009):
+    if not release_for_retreat(bot, empty=empty, ticks=18):
+        return False
+    if not bot.move(target_above, target_orientation, speed=0.009):
         return False
     bot.hold(6)
     if part.kind == "carton":
-        return _check_withdrawal(bot, aim, target_above, orientation)
+        return _check_withdrawal(bot, aim, target_above, target_orientation)
     return True
 
 

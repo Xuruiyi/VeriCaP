@@ -144,6 +144,7 @@ def test_release_gate_respects_lateral_and_drop_bounds(monkeypatch, residual, al
 
         def open(self):
             self.opened = True
+            self.width = 1.0
 
         def hold(self):
             pass
@@ -363,11 +364,11 @@ def test_lifted_support_is_observed_before_replanning(monkeypatch):
         p=np.array([0.53, 0.12, 0.25]),
         q=np.zeros(7),
         R=orientation,
-        width=0.08,
+        width=1.0,
         event=lambda *a, **kw: None,
         move=move,
-        close=lambda: None,
-        open=lambda: None,
+        close=lambda: setattr(bot, "width", .08),
+        open=lambda: setattr(bot, "width", 1.0),
         hold=lambda: None,
         observe=lambda: camera,
     )

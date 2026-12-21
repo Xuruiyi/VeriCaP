@@ -93,6 +93,126 @@ class Shelf:
     depth: float
 
 
+@dataclass(frozen=True)
+class BottleProfile:
+    """Fixed-camera body and shoulder witnesses for an initially identified bottle."""
+
+    shape: tuple[int, ...]
+    samples: tuple
+
+    @staticmethod
+    def _green(rgb):
+        red, green, blue = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+        return (green >= red) & (green >= blue) & (green < 36)
+
+    @classmethod
+    def bind(cls, frame, cap):
+        if not hasattr(frame, "rgb") or np.shape(cap) != (3,) or not np.isfinite(cap).all():
+            return None
+        delta = frame.xyz - cap
+        near = (np.linalg.norm(delta[:, :, :2], axis=2) < .026) & cls._green(frame.rgb)
+        samples = []
+        # Require both sides on two separated sections. No cap extrapolation
+        # from a token patch or the tabletop behind the container.
+        for low, high in ((-.135, -.095), (-.080, -.040)):
+            mask = near & (delta[:, :, 2] > low) & (delta[:, :, 2] < high)
+            for side in (-1, 1):
+                indices = np.nonzero(mask & (side * delta[:, :, 1] > .003))
+                xyz = frame.xyz[indices]
+                if len(xyz) < 28 or np.ptp(xyz[:, 2]) < .020:
+                    return None
+                samples.append((indices, xyz.copy()))
+        return cls(frame.xyz.shape, tuple(samples))
+
+    def displacement(self, frame):
+        if frame.xyz.shape != self.shape or not hasattr(frame, "rgb"):
+            return None
+        offsets = []
+        for indices, original in self.samples:
+            shift = frame.xyz[indices] - original
+            same = self._green(frame.rgb[indices]) & (np.linalg.norm(shift, axis=1) < .002)
+            if same.mean() < .60 or np.ptp(original[same, 2]) < .014:
+                return None
+            offsets.append(np.median(shift[same], axis=0))
+        return np.mean(offsets, axis=0)
+
+
+@dataclass(frozen=True)
+class CupProfile:
+    """Distributed depth and colour evidence when the lip leaves the outer view."""
+
+    shape: tuple[int, ...]
+    samples: tuple
+    depth: tuple
+    radius: float
+    rim: tuple = ()
+
+    @classmethod
+    def bind(cls, frame, cup):
+        if not hasattr(frame, "rgb") or not hasattr(cup, "radius"):
+            return None
+        delta = frame.xyz - np.r_[cup.xy, cup.z]
+        distance = np.linalg.norm(delta[:, :, :2], axis=2)
+        wall = (distance >= .45 * cup.radius) & (distance < 1.15 * cup.radius)
+        samples = []
+        for z_min, z_max in ((-.100, -.066), (-.060, -.026)):
+            for sign in (-1, 1):
+                region = wall & (sign * delta[:, :, 1] > .10 * cup.radius)
+                ix = np.nonzero(region & (delta[:, :, 2] > z_min) & (delta[:, :, 2] < z_max))
+                if len(ix[0]) < 25:
+                    return None
+                samples.append((ix, frame.xyz[ix].copy(), frame.rgb[ix].astype(float)))
+        high = []
+        for sign in (-1, 1):
+            region = wall & (sign * delta[:, :, 1] > .10 * cup.radius)
+            ix = np.nonzero(region & (delta[:, :, 2] > -.025) & (delta[:, :, 2] <= .002))
+            if len(ix[0]) >= 25:
+                high.append((ix, frame.xyz[ix].copy(), frame.rgb[ix].astype(float)))
+        return cls(frame.xyz.shape, tuple(samples),
+                   tuple(frame.depth[ix].copy() for ix, _, _ in samples), float(cup.radius),
+                   tuple(high) if len(high) == 2 else ())
+
+    def foreground(self, frame):
+        """A hidden patch must be covered by nearer depth, not vacated or missing."""
+        if (not hasattr(frame, "depth") or frame.depth is None
+                or frame.xyz.shape != self.shape or frame.depth.shape != self.shape[:2]):
+            return False
+        blocked = 0
+        for (ix, _, _), depth in zip(self.samples, self.depth, strict=True):
+            now = frame.depth[ix]
+            if not np.isfinite(now).all() or np.any(now <= 0) or not np.isfinite(depth).all():
+                return False
+            if np.any(now > depth + .002):
+                return False
+            blocked += int(np.count_nonzero(now < depth - .025))
+        return blocked >= 25
+
+    def displacement(self, frame):
+        if frame.xyz.shape != self.shape or not hasattr(frame, "rgb"):
+            return None
+        return self._match(frame, self.samples)
+
+    def visible_upper_wall(self, frame):
+        # Require both sides at two elevations, and foreground on the
+        # missing lower wall. Never accept a hole or a vacated footprint.
+        if not self.rim or not self.foreground(frame):
+            return None
+        return self._match(frame, self.samples[2:] + self.rim)
+
+    @staticmethod
+    def _match(frame, patches):
+        offsets = []
+        for ix, xyz, colour in patches:
+            shift = frame.xyz[ix] - xyz
+            same = (np.linalg.norm(shift, axis=1) < .002) & (
+                np.max(abs(frame.rgb[ix] - colour), axis=1) <= 35
+            )
+            if same.mean() < .60 or np.ptp(xyz[same, 2]) < .012:
+                return None
+            offsets.append(np.median(shift[same], axis=0))
+        return np.mean(offsets, axis=0)
+
+
 class Scene:
     """One observation, with a measured table reference and a workspace crop."""
 

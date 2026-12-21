@@ -303,7 +303,7 @@ def _finish(receipt, begin, *, status, issue=None):
 def score_native_replay(
     adapter, declaration, actions, *, initial_state, stop_state, native_at_stop=None,
     native_first_step=_UNSPECIFIED, program_status=None, expected_ticks=None, frozen_audit=None,
-    contact_diagnostics=False,
+    contact_diagnostics=False, support_audit=False,
 ):
     """Replay recorded vectors on a freshly reset adapter and score the unchanged jaw hold.
 
@@ -337,10 +337,8 @@ def score_native_replay(
         physics = PhysicsSamples(physics_env(adapter), declaration)
         if contact_diagnostics:
             receipt["contact_samples"] = [physics.contact_sample()]
-        gripper_offsets = [7] if is_libero else [
-            sum(int(robot.action_dim) for robot in physics.env.robots[:index + 1]) - 1
-            for index, robot in enumerate(physics.env.robots) if int(robot.action_dim) == 8
-        ]
+        from cap_harness.robosuite.codec import gripper_offsets as jaw_channels
+        gripper_offsets = [7] if is_libero else jaw_channels(physics.env.robots)
         low, high = map(np.asarray, adapter.action_bounds)
         replay_initial = capture_replay_state(adapter, include_layout=current)
         initial_errors = _state_error(replay_initial, initial_state, "initial")
@@ -354,12 +352,31 @@ def score_native_replay(
             raise ValueError("source per-step state count differs from its control count")
         anchors = frozen_stage_anchors(declaration, frozen_audit) if current and frozen_audit is not None else {}
 
-        def advance(action):
+        windows = {spec["item"]: [] for spec in declaration["support"]}
+        bystanders = None
+        if support_audit and declaration["scope"].startswith(("dev-variant:", "libero-pro:")):
+            from .evaluators.scene_audit import BystanderAudit, FixtureAudit, free_joints
+
+            bystanders = BystanderAudit(free_joints(physics.model), declaration, physics.data.qpos)
+            fixtures = FixtureAudit(physics.model, physics.data.qpos)
+
+        def advance(action, *, audit=False):
             vector = np.asarray(action, dtype=float)
             if (vector.shape != low.shape or not np.all(np.isfinite(vector))
                     or np.any(vector < low) or np.any(vector > high)):
                 raise ValueError("native action shape, values or bounds differ from the replay host")
-            native.step(vector)
+            if audit and support_audit and windows:
+                from .evaluators.support_impulse import capture
+
+                with capture(physics) as samples:
+                    native.step(vector)
+                for role, periods in windows.items():
+                    periods.append(samples[role])
+            else:
+                native.step(vector)
+            if bystanders is not None:
+                bystanders.observe(physics.data.qpos)
+                fixtures.observe(physics.data.qpos)
             if contact_diagnostics:
                 receipt["contact_samples"].append(physics.contact_sample())
             return bool(adapter.check_success())
@@ -372,7 +389,7 @@ def score_native_replay(
             expected = expected_ticks[index - 1] if expected_ticks is not None else None
             if current and expected is not None and not np.array_equal(action, expected.get("action")):
                 raise ValueError(f"strategy step {index} issued vector differs from the source")
-            goals.append(advance(action))
+            goals.append(advance(action, audit=index == expected_step_count))
             receipt["replay_steps"] = index
             protection.append(physics.protection())
             if current:
@@ -405,12 +422,28 @@ def score_native_replay(
         endpoint = [physics.sample_endpoint(expected_step_count, goals[-1])]
         receipt["endpoints"] = endpoint
         for step in range(expected_step_count + 1, expected_step_count + SETTLEMENT_TICKS + 1):
-            goal = advance(neutral)
+            goal = advance(neutral, audit=True)
             receipt["scoring_steps"] += 1
             protection.append(physics.protection())
             if current:
                 physical.append(physics.physical(endpoint=True))
             endpoint.append(physics.sample_endpoint(step, goal))
+        if bystanders is not None:
+            receipt["fixture_audit"] = fixtures.report(1 + expected_step_count + SETTLEMENT_TICKS)
+            receipt["bystander_audit"] = bystanders.report(1 + expected_step_count + SETTLEMENT_TICKS)
+        if support_audit:
+            from .evaluators.contact_path import diagnose
+            from .evaluators.support_impulse import assess
+
+            receipt["contact_paths"] = [
+                dict(instance=role, **diagnose(trace)) for role, trace in windows.items()
+            ]
+
+            receipt["support_audit"] = {
+                spec["item"]: dict(trace=windows[spec["item"]],
+                                   **assess(windows[spec["item"]], spec["minimum_weight_fraction"]))
+                for spec in declaration["support"]
+            }
         return _finish(receipt, begin, status="complete")
     except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         return _finish(receipt, begin, status="technical_missing", issue=f"{type(exc).__name__}: {exc}")

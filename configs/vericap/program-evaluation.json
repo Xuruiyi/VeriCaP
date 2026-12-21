@@ -1,0 +1,40 @@
+{
+  "init_mode": "saved",
+  "saved_indices": [0, 1, 2, 3, 4],
+  "libero": {
+    "max_steps": 2200,
+    "suites": ["libero_spatial", "libero_object", "libero_goal", "libero_10"],
+    "active_suffixes": ["swap", "object", "lan", "task"],
+    "deferred_suffixes": ["env"],
+    "cross_task_suite": "libero_90",
+    "cross_task_count": 90
+  },
+  "cross_benchmark": {
+    "robosuite_single": ["Lift", "Stack", "PickPlaceMilk", "PickPlaceCereal", "NutAssemblySquare", "Door"],
+    "robosuite_dual": ["TwoArmLift", "TwoArmHandover"],
+    "robocasa365": {
+      "atomic": [
+        "OpenDrawer", "OpenCabinet", "PickPlaceCounterToCabinet", "PickPlaceDrawerToCounter",
+        "TurnOnSinkFaucet", "CoffeeSetupMug", "OpenStandMixerHead", "PickPlaceCounterToStove",
+        "PickPlaceSinkToCounter", "SlideDishwasherRack"
+      ],
+      "composite": [
+        "ArrangeBreadBasket", "CategorizeCondiments", "LoadDishwasher", "RecycleBottlesByType",
+        "WeighIngredients", "BreadSelection", "GetToastedBread", "KettleBoiling",
+        "MakeIceLemonade", "WashFruitColander"
+      ]
+    }
+  },
+  "cross_engine": {
+    "maniskill3": [
+      "PushCube-v1", "StackCube-v1", "PlaceSphere-v1", "LiftPegUpright-v1",
+      "PokeCube-v1", "PegInsertionSide-v1", "PlugCharger-v1", "TurnFaucet-v1",
+      "StackPyramid-v1", "TwoRobotStackCube-v1", "PullCube-v1", "PullCubeTool-v1",
+      "RollBall-v1", "AssemblingKits-v1", "FMBAssembly1Easy-v1", "PushT-v1",
+      "DrawTriangle-v1", "DrawSVG-v1", "OpenCabinetDrawer-v1", "OpenCabinetDoor-v1"
+    ]
+  },
+  "cross_embodiment": {
+    "paired_arms_on_robosuite_single": ["IIWA", "UR5e"]
+  }
+}

@@ -164,16 +164,31 @@ def choose_bowl(frame, candidates, relation, plate):
     return candidates[int(distance.argmin())] if distance.min() < 0.21 else None
 
 
+def level_support(points):
+    """Isolate a level bearing surface when its mask also includes a wider base."""
+    z = np.quantile(points[:, 2], .9)
+    top = points[abs(points[:, 2] - z) < .001]
+    if len(top) < 500:
+        return None
+    low, high = np.quantile(top[:, :2], [.005, .995], axis=0)
+    if np.all((high - low > .1) & (high - low < .15)):
+        return np.r_[(low + high) / 2, z]
+    return None
+
+
 def find_stove(frame):
     """The dark circular heating element on top of the metal housing."""
     _, s, v = _hsv(frame)
     z = frame.xyz[:, :, 2]
     mask = (v < 145) & (s < 12) & (z > 0.011) & (z < 0.026) & _workspace(frame)
+    surfaces = []
     for p in _groups(frame, mask, 3, 500):
         low, high = np.quantile(p[:, :2], [0.005, 0.995], axis=0)
         if np.all((high - low > 0.1) & (high - low < 0.15)):
             return np.r_[(low + high) / 2, np.quantile(p[:, 2], 0.9)]
-    return None
+        if (surface := level_support(p)) is not None:
+            surfaces.append(surface)
+    return surfaces[0] if len(surfaces) == 1 else None
 
 
 def cabinet(frame):
@@ -185,6 +200,27 @@ def cabinet(frame):
         if 0.22 < hi[0] - lo[0] < 0.28 and 0.16 < hi[1] - lo[1] < 0.22:
             return (lo + hi) / 2
     return None
+
+
+def source_rail(frame, level, *, baseline=None):
+    """Observe a pull even when the cabinet is oblique or its roof is occluded."""
+    height = 0.215 - {"top": 0.036, "middle": 0.109, "bottom": 0.178}[level]
+    _, s, v = _hsv(frame)
+    mask = (_workspace(frame) & (abs(frame.xyz[:, :, 2] - height) < .012)
+            & (v < 150) & (v > 31) & (s < 13))
+    matches = []
+    for points in _groups(frame, mask, 2, 120):
+        lo, hi = np.quantile(points, [.01, .99], axis=0)
+        length = np.linalg.norm((hi-lo)[:2])
+        if .065 < length < .113 and .006 < hi[2]-lo[2] < .019:
+            matches.append((lo+hi)/2)
+    if baseline is not None and len(matches) > 1:
+        # A moving hand or a rising bowl may add a remote contour. Do not
+        # bind a second nearby pull, average detections, or advance the origin.
+        if np.shape(baseline) != (3,) or not np.isfinite(baseline).all():
+            return None
+        matches = [p for p in matches if np.linalg.norm(p - baseline) < .045]
+    return matches[0] if len(matches) == 1 else None
 
 
 def rail(frame, roof, level):

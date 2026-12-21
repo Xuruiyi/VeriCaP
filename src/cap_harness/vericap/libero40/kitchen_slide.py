@@ -64,7 +64,7 @@ def reposition(bot, R, center, height):
     return contact
 
 
-def slide(bot, scene, _index):
+def push_along_corridor(bot, scene):
     plates = scene.plates()
     if len(plates) != 1:
         raise Unresolved("plate")
@@ -105,7 +105,7 @@ def slide(bot, scene, _index):
     residual = center - goal - np.array([0.023, -0.019])
     bot.event("plate_offset", center=center, residual=residual)
     if np.linalg.norm(residual) <= 0.023:
-        return
+        return goal
     where = np.r_[center, p[2]]
     # Once centred, the short correction has very little lateral slip.
     # Remove the lateral lead used to keep the rim engaged in the long arc.
@@ -115,6 +115,10 @@ def slide(bot, scene, _index):
     goto(bot, target, R, 0.0035, contact=0.012)
     goto(bot, above(target, 0.164), R)
     bot.hold()
+    return goal
+
+def slide(bot, scene, _index):
+    push_along_corridor(bot, scene)
 
 
 def run(bot, index):

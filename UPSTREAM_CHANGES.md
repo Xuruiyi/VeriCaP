@@ -45,6 +45,7 @@ license and attribution are retained. Third-party dependencies remain external.
 - `src/cap_harness/providers/sam3/service.py`
 - `src/cap_harness/registry.py`
 - `src/cap_harness/robosuite/adapter.py`
+- `src/cap_harness/robosuite/codec.py`
 - `src/cap_harness/robosuite/registry.py`
 - `src/cap_harness/run.py`
 - `src/cap_harness/runtime.py`

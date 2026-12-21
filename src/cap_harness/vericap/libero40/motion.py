@@ -42,8 +42,8 @@ def down(yaw=0.0):
     return np.array([[s, -c, 0.0], [-c, -s, 0.0], [0.0, 0.0, -1.0]])
 
 
-def kinematics(q):
-    """TCP position, right_hand rotation and base-frame geometric Jacobian."""
+def link_transforms(q):
+    """Joint origins and rotations of the public Panda chain in the base frame."""
     s, c = np.sin(q), np.cos(q)
     # Rx(link twist) @ Rz(joint), with the pre-joint translation in the parent.
     local = np.empty((7, 3, 3))
@@ -56,6 +56,12 @@ def kinematics(q):
     xyz = _OFFSETS.copy()
     xyz[1:] = np.einsum("ijk,ik->ij", rot[:-1], _OFFSETS[1:])
     origins = np.cumsum(xyz, axis=0)
+    return origins, rot
+
+
+def kinematics(q):
+    """TCP position, right_hand rotation and base-frame geometric Jacobian."""
+    origins, rot = link_transforms(q)
     axes = rot[:, :, 2]
     position = origins[-1] + _LENGTH * axes[-1]
     jacobian = np.concatenate((np.cross(axes, position - origins), axes), axis=1).T
@@ -138,6 +144,49 @@ def travel_budget(path, distance, speed):
     return max(180, math.ceil(1.15 * nominal) + 24)
 
 
+class ReleaseUnconfirmed(RuntimeError):
+    """Opening was commanded, but unloaded withdrawal is not justified."""
+
+
+def _aperture(value):
+    try:
+        width = float(value)
+    except (ValueError, TypeError):
+        return None
+    return width if np.isfinite(width) and 0. <= width <= 1. else None
+
+
+def check_open_for_retreat(bot, *, empty, loaded):
+    """Measure release against the current pinch, on the normalized Panda gripper."""
+    empty, loaded, width = map(_aperture, (empty, loaded, getattr(bot, "width", None)))
+    # 80 mm nominal span. Require both a return within 6 mm of the
+    # empty opening and at least 4 mm enlargement over the payload.
+    ok = bool(None not in (empty, loaded, width) and empty >= .90
+              and width >= max(.90, empty - .075, loaded + .05))
+    if hasattr(bot, "event"):
+        bot.event("withdrawal_gate", open_verified=ok, width=width, empty=empty, loaded=loaded)
+    return ok
+
+
+def release_for_retreat(bot, *, empty, ticks=None):
+    """Shared release for transport primitives, including non-Robot adapters."""
+    loaded = getattr(bot, "width", None)
+    try:
+        if ticks is None:
+            bot.open()
+        else:
+            bot.open(ticks)
+    except ReleaseUnconfirmed:
+        return False
+    if (isinstance(bot, Robot) and bot.release_verified_at == bot.steps
+            and bot.last_open_step > 0 and not bot.release_unconfirmed):
+        return True
+    if check_open_for_retreat(bot, empty=empty, loaded=loaded):
+        return True
+    bot.release_unconfirmed = True
+    return False
+
+
 class BudgetReached(Exception):
     """No more policy ticks may be issued."""
 
@@ -152,6 +201,12 @@ class Robot:
         self.steps = 0
         self.limit = max_steps
         self.grip = 1.0
+        self.last_open_step = -1
+        self.empty_opening = None
+        self.release_pending = False
+        self.release_unconfirmed = False
+        self.release_verified_at = -1
+        self.after_control = None
         self._update(state)
         self._target = self.q.copy()
 
@@ -172,15 +227,24 @@ class Robot:
         return solve_ik(p, R, self.q if q is None else q)
 
     def step(self, q, grip=None):
+        if self.release_unconfirmed:
+            raise ReleaseUnconfirmed("previous release unresolved")
         if self.steps >= self.limit:
             raise BudgetReached
         if grip is not None:
             if grip not in (0.0, 1.0):
                 raise ValueError("jaw command must be open or closed")
+            if self.grip == 1.0 and grip == 0.0:
+                self.empty_opening = self.width
+                self.release_verified_at = -1
+            if self.grip == 0.0 and grip == 1.0:
+                self.last_open_step = self.steps + 1
             self.grip = float(grip)
         self._target = np.asarray(q, float).copy()
         self._update(self._send(self._target, self.grip))
         self.steps += 1
+        if self.after_control is not None:
+            self.after_control()
 
     def hold(self, n=8):
         reference = self.q.copy()
@@ -198,7 +262,19 @@ class Robot:
         return self.width
 
     def open(self, n=16):
-        return self._jaw(1.0, n)
+        if self.grip == 1.0:
+            return self._jaw(1.0, n)
+        before = self.width
+        self.release_pending = True
+        try:
+            width = self._jaw(1.0, n)
+            if not check_open_for_retreat(self, empty=self.empty_opening, loaded=before):
+                raise ReleaseUnconfirmed("jaw did not reopen from measured load")
+            self.release_verified_at = self.steps
+            return width
+        finally:
+            self.release_unconfirmed = self.release_verified_at != self.steps
+            self.release_pending = False
 
     def close(self, n=16):
         return self._jaw(0.0, n)
@@ -228,12 +304,19 @@ class Robot:
         speed_cap = speed * 5.5 * n / max(length, 0.001)
         best, stale = np.inf, 0
         status = "limit"
-        for _ in range(max_steps):
+        checkpoint = length
+        for elapsed in range(max_steps):
             remaining = np.linalg.norm(p - self.p)
             angle = np.linalg.norm(_angle(R @ self.R.T))
             if remaining <= tol and angle <= 0.012:
                 status = "arrived"
                 break
+            if elapsed and elapsed % 12 == 0:
+                if (self.grip == 0. and remaining < .015 and angle < .012
+                        and checkpoint - remaining < .00035):
+                    status = "contact_stall"
+                    break
+                checkpoint = remaining
             dist = remaining + 0.13 * angle
             if dist < best - 0.00007:
                 best, stale = dist, 0
@@ -269,6 +352,9 @@ class Robot:
             target=p,
             R=R,
             distance_m=float(np.linalg.norm(p - self.p)),
+            expected_m=float(length),
+            progress_m=float(length - np.linalg.norm(p - self.p)),
+            error_xyz_m=p-self.p,
             angle_rad=float(np.linalg.norm(_angle(R @ self.R.T))),
             linear=linear,
             speed=speed,

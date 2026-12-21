@@ -25,7 +25,8 @@ def family(index):
     raise ValueError("unknown task")
 
 
-def main(channel, index):
+def connected_robot(channel, max_steps=2200):
+    """Give either policy entry the same camera and proprioception channel."""
     def state():
         q, dq, matrix, width = channel.recv()
         return SimpleNamespace(
@@ -54,9 +55,19 @@ def main(channel, index):
     def emit(event):
         channel.send(("event", event))
 
+    def clearance():
+        channel.send(("clearance",))
+        return channel.recv()
+
+    bot = Robot(state(), step, observe, emit, max_steps=max_steps)
+    bot.entry_clear = clearance
+    return bot
+
+
+def main(channel, index):
     try:
         module = import_module("cap_harness.vericap.libero40." + family(index))
-        bot = Robot(state(), step, observe, emit)
+        bot = connected_robot(channel)
         module.run(bot, index)
         channel.send(("end", "ok", None))
     except BudgetReached:

@@ -140,6 +140,7 @@ def initial_state(adapter, episode):
         raise ValueError("comparison requires the registered JOINT_POSITION controller")
     return {
         **state(adapter, layout=True),
+        **({"placement": adapter.placement_evidence} if hasattr(adapter, "placement_evidence") else {}),
         "seed": episode.seed,
         "internal_timestep": int(env.timestep),
         "internal_horizon": int(env.horizon),

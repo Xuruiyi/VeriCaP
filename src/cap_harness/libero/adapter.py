@@ -161,6 +161,13 @@ def _load_offscreen_render_env() -> Callable[..., Any]:
     ) from (failures[-1] if failures else None)
 
 
+class ProceduralRegistry(LiberoSuiteRegistry):
+    """Resolve BDDL without opening saved state files for seeded development."""
+
+    def get_init_states(self, task_ref, task_id=None):
+        return ()
+
+
 class LiberoAdapter:
     """Normalize a task-specific LIBERO ``OffScreenRenderEnv`` directly."""
 
@@ -242,7 +249,11 @@ class LiberoAdapter:
 
         # Let the codec own frequency validation so adapter and encoding semantics agree.
         self._codec = LiberoActionCodec(control_frequency=control_frequency)
-        self.registry = registry if registry is not None else LiberoSuiteRegistry()
+        self.registry = (
+            registry
+            if registry is not None
+            else (ProceduralRegistry() if init_mode == "seeded" else LiberoSuiteRegistry())
+        )
         self._env_factory = env_factory
         self.control_frequency = self._codec.control_frequency
         self.control_period_s = 1.0 / self.control_frequency

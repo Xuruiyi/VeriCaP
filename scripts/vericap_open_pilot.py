@@ -31,7 +31,7 @@ from cap_harness.vericap.release import (
 FAMILIES = tuple(PANEL[index] for index in (2, 3, 5, 6, 7, 8))
 AUTHOR_SEED = 471
 PLAY_SEEDS = (472, 473)
-MODEL = 'gpt-6.2-sol'
+MODEL = 'gpt-6.3-astra'
 OPEN_TOOL_NAMES = SHARED_PUBLIC_TOOL_NAMES | LIBERO_PUBLIC_TOOL_NAMES | {'vericap_check', 'vericap_skill'}
 OPEN_GLOBALS = frozenset(name.partition('.')[0] for name in OPEN_TOOL_NAMES)
 
@@ -124,6 +124,9 @@ def register(root):
 
 
 def author(path):
+    registration = read_json(path / 'registration.json')
+    if registration['model'] != MODEL or registration['reasoning'] != 'medium':
+        raise ValueError('author settings differ from development registration')
     raw = path / 'raw.py'
     frozen = path / 'frozen.py'
     if (path / 'generation.jsonl').exists():

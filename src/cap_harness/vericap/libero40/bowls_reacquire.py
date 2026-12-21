@@ -23,7 +23,7 @@ from .bowls_vision import (
     fit_rim,
     rims,
 )
-from .motion import HIGH, LOW, cartesian_path, down
+from .motion import HIGH, LOW, cartesian_path, down, release_for_retreat
 
 
 def _band(frame, mask, radius, width, minimum):
@@ -686,7 +686,7 @@ def _level_route(start, grip, rim, plate, points):
     return None
 
 
-def _side_route(bot, rim, plate, points, *, extend=False):
+def _side_route(bot, rim, plate, points, *, extend=False, separation=None):
     """Grasp the highest lip, or the near lip for an outlying upright bowl."""
     z = np.array([0.0, 0.0, 1.0])
     n = rim.normal
@@ -703,13 +703,27 @@ def _side_route(bot, rim, plate, points, *, extend=False):
         spin = Rotation.from_rotvec(turn * n).as_matrix()
         grip = rim.center + (rim.radius - 0.006) * (spin @ upper) - 0.009 * n
         high = np.r_[grip[:2], 0.226]
+        lift = high.copy()
+        if separation is not None:
+            lift[:2] += separation
         for slope in (0.46, 0.60, 0.74, 0.92):
             approach = spin @ Rotation.from_rotvec((tilt - slope) * tangent).as_matrix()
             for yaw in (roll, roll - np.pi):
                 R = approach @ down(yaw)
                 if not _clear(points, grip, R):
                     continue
-                route = [(high, R), (grip - 0.063 * R[:, 2], R), (grip, R), (high, R)]
+                route = [(high, R), (grip - 0.063 * R[:, 2], R), (grip, R)]
+                if separation is not None:
+                    # Disengage the lower lip before lifting the payload vertically.
+                    release_lip = grip + np.r_[0.60 * separation, 0.012]
+                    # The gripper is closed on the lip here. The open-finger
+                    # envelope would incorrectly intersect the held object.
+                    x, y, z_local = ((points - release_lip) @ R).T
+                    palm = (abs(x) < 0.036) & (abs(y) < 0.098) & (z_local < -0.047) & (z_local > -0.17)
+                    if palm.any():
+                        continue
+                    route.append((release_lip, R))
+                route.append((lift, R))
                 margins = []
                 lifted = _preflight((bot.p, bot.R, bot.q), route, margins=margins)
                 if lifted is not None and min(margins) > best:
@@ -722,12 +736,14 @@ def _side_route(bot, rim, plate, points, *, extend=False):
     return fallback
 
 
-def right_and_place(bot, frame, rim, plate, *, extend=False):
+def right_and_place(bot, frame, rim, plate, *, extend=False, separation=None, track_plate=True, on_lift=None):
     mask = _workspace(frame)
     if extend:
         mask |= np.linalg.norm(frame.xyz - rim.center, axis=2) < 0.16
     points = frame.xyz[mask & (frame.xyz[:, :, 2] < bot.p[2] - 0.035)]
-    if extend:
+    if separation is not None:
+        plan = _side_route(bot, rim, plate, points, separation=separation)
+    elif extend:
         plan = _side_route(bot, rim, plate, points, extend=True)
     else:
         plan = _side_route(bot, rim, plate, points)
@@ -735,23 +751,39 @@ def right_and_place(bot, frame, rim, plate, *, extend=False):
         bot.event("side_route_unavailable", rim=rim.center, normal=rim.normal)
         return None
     bot.event(
-        "side_transfer", rim=rim.center, normal=rim.normal, grip=plan[2][0], release=plan[5][0]
+        "side_transfer", rim=rim.center, normal=rim.normal, grip=plan[2][0], release=plan[-2][0]
     )
+    lift_index = len(plan) - 4
     for index, (point, R) in enumerate(plan):
         if not bot.move(
             point,
             R,
-            speed=0.005 if index in (2, 3, 5) else 0.009,
+            speed=0.005 if 2 <= index <= lift_index or index == len(plan) - 2 else 0.009,
             tol=0.0015 if index == 2 else 0.003,
         ):
             return False
         if index == 2:
+            empty = getattr(bot, "width", None)
             bot.close()
-        elif index == 3:
+        elif index == lift_index:
             if not 0.032 <= bot.width < 0.45:
-                bot.event("side_aperture_inconsistent", width=bot.width)
-                return False
-            if plate[2] > 0.018:
+                # A thin lip may occupy less than the nominal aperture. Require
+                # an independent elevated contour consistent with this lift.
+                expected = rim.center + bot.p - plan[2][0]
+                held = []
+                if separation is not None and 0.015 < bot.width < 0.032:
+                    for camera in ("agentview", "robot0_eye_in_hand"):
+                        _, visible = detections(bot.observe(camera))
+                        held = [r for r in visible if np.linalg.norm(r.center - expected) < 0.035]
+                        if len(held) == 1:
+                            bot.event("side_lift_observed", camera=camera, measured=held[0].center)
+                            break
+                if len(held) != 1:
+                    bot.event("side_aperture_inconsistent", width=bot.width)
+                    return False
+            if on_lift is not None:
+                on_lift()
+            if track_plate and plate[2] > 0.018:
                 # A propped plate can move as the bowl is lifted.
                 fresh = bot.observe()
                 measured = plate_surface(fresh)
@@ -762,8 +794,9 @@ def right_and_place(bot, frame, rim, plate, *, extend=False):
                 finish = _level_route((bot.p, bot.R, bot.q), plan[2], rim, measured, local)
                 if not finish:
                     return False
-                plan[4:] = finish
-        elif index == 5:
-            bot.open()
+                plan[lift_index + 1:] = finish
+        elif index == len(plan) - 2:
+            if not release_for_retreat(bot, empty=empty):
+                return False
     bot.hold()
     return True

@@ -14,7 +14,7 @@ from scipy.spatial.transform import Rotation
 from .bowls_reacquire import acquire_pair, detections, displaced_receiver, right_and_place
 from .bowls_vision import cabinet, choose_bowl, find_plate, find_stove, rail, rims
 from .experience import RIM_SLIP_M
-from .motion import cartesian_path, down
+from .motion import cartesian_path, down, release_for_retreat
 
 PROGRAMS = {
     8: ("only", "bottom_and_close"),
@@ -51,6 +51,8 @@ class Transfer:
     high: float
     risk: int
     entry_offset: float = 0.0
+    staging_height: float = 0.0
+    rail_setback: float = 0.0
 
     @property
     def approach(self):
@@ -62,6 +64,12 @@ class Transfer:
 
     @property
     def descent(self):
+        if self.staging_height:
+            # Clear the front lip before crossing, then lower into the seat.
+            high = self.release + self.staging_height * _Z
+            crossing = high - [0., self.rail_setback, 0.]
+            low = self.release - [0., self.rail_setback, 0.]
+            return high - [0., self.entry_offset, 0.], crossing, low, self.release
         if self.entry_offset:
             return (self.release - [0.0, self.entry_offset, 0.0], self.release)
         return (self.release,)
@@ -102,7 +110,7 @@ def _reachable(bot, transfer):
     return True
 
 
-def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0):
+def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0, accept=None, transit_floor=0.0):
     src = _nearby(frame, rim.center, bot.p)
     dst = _nearby(frame, target, bot.p)
     # The destination specifies a bottom height. The exposed lip is about
@@ -122,12 +130,12 @@ def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0):
         # Symmetric finger order keeps the wrist close to the home roll.
         R = down(yaw % np.pi)
         nominal = target + np.r_[offset, 0.051 + grip[2] - rim.center[2]]
-        high = max(0.225, grip[2] + 0.077, nominal[2] + 0.088)
+        high = max(0.225, grip[2] + 0.077, nominal[2] + 0.088, transit_floor)
         release = nominal + RIM_SLIP_M * _Z
         risk = _hand_risk(src, grip, R) + _hand_risk(dst, release, R)
         candidates.append(Transfer(R, grip, release, high, risk, entry_offset))
     for plan in sorted(candidates, key=lambda item: item.risk):
-        if _reachable(bot, plan):
+        if _reachable(bot, plan) and (accept is None or accept(plan)):
             return plan
     return None
 
@@ -139,14 +147,18 @@ def _move(bot, p, R, **kwargs):
     return False
 
 
-def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None):
+def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None, accept=None,
+             on_lift=None, transit_floor=0.0, on_transit=None):
     """Preflight the whole path, then lift vertically before horizontal transit."""
     avoid = None
     for attempt in range(2):
-        plan = _plan(bot, frame, rim, target, facing=facing, avoid=avoid, entry_offset=entry_offset)
+        plan = _plan(
+            bot, frame, rim, target, facing=facing, avoid=avoid, entry_offset=entry_offset,
+            accept=accept, transit_floor=transit_floor,
+        )
         if plan is None:
             bot.event("rim_route_unavailable", rim=rim.center, target=target)
-            if not attempt and plate is not None and rim.normal[2] > 0.98:
+            if not attempt and plate is not None and rim.normal[2] > 0.98 and not transit_floor:
                 return right_and_place(bot, frame, rim, plate, extend=True)
             return False
         bot.event(
@@ -164,6 +176,7 @@ def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None)
             return False
         if not _move(bot, plan.grip, R, speed=0.005, tol=0.0014):
             return False
+        empty = getattr(bot, "width", None)
         bot.close()
         if not _move(bot, plan.approach, R, speed=0.005):
             return False
@@ -173,7 +186,8 @@ def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None)
         if attempt or bot.steps > 1550:
             return False
         # An empty pinch permits a fresh localization before changing the side.
-        bot.open()
+        if not release_for_retreat(bot, empty=empty):
+            return False
         frame = bot.observe()
         fresh = [b for b in rims(frame) if np.linalg.norm(b.center - rim.center) < 0.055]
         if not fresh:
@@ -187,18 +201,29 @@ def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None)
         avoid = plan.grip[:2] - rim.center[:2]
         avoid = avoid / np.linalg.norm(avoid)
         rim = fresh[0]
+    if on_lift is not None:
+        plan = on_lift(rim, plan)
+        if plan is None:
+            return False
     if not _move(bot, plan.transit, R, speed=0.007):
         return False
-    if plan.entry_offset and not _move(bot, plan.descent[0], R, speed=0.005, tol=0.003):
-        return False
+    if on_transit is not None:
+        on_transit()
+    bot.event("descent", target=plan.release)
+    for point in plan.descent[:-1]:
+        if not _move(bot, point, R, speed=0.005, tol=0.0015 if plan.staging_height else 0.003):
+            return False
     if not bot.move(plan.release, R, speed=0.005, tol=0.003):
         # A seated payload can block the last millimetres of descent. Only
         # open near the planned footprint and inside its bounded drop height.
+        if plan.staging_height:
+            return False
         residual = bot.p - plan.release
         if np.linalg.norm(residual[:2]) > 0.006 or not -0.003 <= residual[2] <= 0.010:
             return False
         bot.event("rim_contact_release", residual=residual)
-    bot.open()
+    if not release_for_retreat(bot, empty=empty):
+        return False
     if not _move(bot, plan.transit, R, speed=0.006):
         return False
     bot.hold()
@@ -252,24 +277,61 @@ def _bottom_entry(handle, closed, roof, radius):
     return target, max(0.0, target[1] - passing)
 
 
-def _close_drawer(bot, roof, open_handle, closed_handle):
+def refine_drawer_release(frame, handle, closed, radius, target, offset):
+    """Maintain a measured lip clearance below the overhang, keeping the entry line."""
+    x, y, z = frame.xyz.transpose(2, 0, 1)
+    band = (
+        (abs(x - target[0]) < radius + 0.015)
+        & (y > handle[1] + 0.010) & (y < handle[1] + 0.052)
+        & (z > handle[2] + 0.018) & (z < handle[2] + 0.050)
+    )
+    if band.sum() < 60 or np.ptp(x[band]) < 1.5 * radius:
+        return target, offset
+    face = float(np.quantile(y[band], 0.98))
+    desired = face + radius + 0.004
+    # Preserve the original descent corridor. Bound the final horizontal
+    # correction by the remaining visible floor in front of the closed rail.
+    shift = max(0.0, min(desired, closed[1] - radius) - float(target[1]))
+    refined = target + [0.0, shift, 0.0]
+    if shift > 0:
+        # Free fall can erase the entire horizontal clearance. Only shorten
+        # the drop if the exposed floor beneath the bowl is directly visible.
+        floor = z[(abs(x - refined[0]) < radius / 2) & (abs(y - refined[1]) < radius / 2)]
+        if len(floor) >= 100 and np.ptp(floor) < 0.003:
+            height = float(np.median(floor))
+            if 0.01 < handle[2] - height < 0.04:
+                refined[2] = max(handle[2], height + 0.024)
+    return refined, offset + shift
+
+
+def _close_drawer(
+    bot,
+    roof,
+    open_handle,
+    closed_handle,
+    *,
+    at_approach=False,
+    level="bottom",
+    require_bowl_inside=True,
+):
     """Use a closed jaw as a pusher and inspect residual travel after withdrawal."""
     # A vertical wrist puts the palm into the open panel before either
-    # fingertip reaches the bottom rail. Tip the hand to clear the panel
+    # fingertip reaches the rail. Tip the hand to clear the panel
     # and keep both closed jaws at the same height along the bar.
     # Limit the backwards wrist sweep toward the opposite counter. The
     # outer half of the bar also leaves the forearm room by the bottle.
     R = Rotation.from_euler("x", 33.0, degrees=True).as_matrix() @ down()
     across = np.array([0.0, 1.0, 0.0])
     behind = open_handle - 0.029 * across + np.array([0.014, 0.0, 0.0])
-    if not _move(bot, behind + 0.15 * _Z, R):
+    if not at_approach and not _move(bot, behind + 0.15 * _Z, R):
         return False
-    bowl = rims(bot.observe())
-    interior = _drawer_target(open_handle, closed_handle, roof, -1)
-    inside = any(np.linalg.norm(b.center - interior) < 0.052 for b in bowl)
-    bot.event("drawer_before_push", rims=[b.center for b in bowl], inside=inside)
-    if not inside:
-        return False
+    if require_bowl_inside:
+        bowl = rims(bot.observe())
+        interior = _drawer_target(open_handle, closed_handle, roof, -1)
+        inside = any(np.linalg.norm(b.center - interior) < 0.052 for b in bowl)
+        bot.event("drawer_before_push", rims=[b.center for b in bowl], inside=inside)
+        if not inside:
+            return False
     bot.close()
     if not _move(bot, behind, R, speed=0.005):
         return False
@@ -282,9 +344,9 @@ def _close_drawer(bot, roof, open_handle, closed_handle):
         bot.hold(6)
         if not _move(bot, bot.p - 0.062 * across, R):
             return False
-        end = rail(bot.observe(), roof, "bottom")
+        end = rail(bot.observe(), roof, level)
         residual = None if end is None else reference - end[1]
-        bot.event("rail_after_push", handle=end, residual=residual, attempt=attempt)
+        bot.event("rail_after_push", handle=end, residual=residual, attempt=attempt, level=level)
         if residual is None or residual < 0.0008 or residual > 0.025:
             break
     if not _move(bot, bot.p + 0.125 * _Z, R):

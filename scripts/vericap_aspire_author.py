@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic
 
-MODEL = "gpt-6.2-sol"
+MODEL = "gpt-6.3-astra"
 EFFORT = "medium"
 WALL_LIMIT = 270
 STATIC_REQUEST_BYTES = 262_144

@@ -1,0 +1,4426 @@
+"""Stage 5 generalized capability-driven relation solver with bounded feedback recovery."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field, replace
+import hashlib
+import json
+from typing import Any
+
+import numpy as np
+
+from ..libero40 import bowls, groceries, kitchen
+from ..libero40 import bowls_reacquire as reacquire
+from ..libero40 import bowls_vision as vision
+from ..libero40 import kitchen_oven as door
+from ..libero40.kitchen_common import OPEN_X, OPEN_Y, above, goto, let_go, turn
+from ..libero40.kitchen_common import transfer as kitchen_transfer
+from ..libero40.kitchen_slide import plate_center, push_along_corridor
+from ..libero40.kitchen_vision import (
+    BottleProfile,
+    Circle,
+    CupProfile,
+    Scene,
+    Unresolved,
+    circle,
+    components,
+)
+from ..libero40.motion import ReleaseUnconfirmed, down
+from .capabilities import EmbodimentCapability, resolve_bot_capability
+from .execution import Blocked, Execution
+from .geometry import (
+    Route,
+    bin_presence_offset,
+    constrained_package_grasp,
+    drawer_sweep,
+    pack_general,
+    package_footprint_half_extents,
+    transfer_route,
+)
+from .insertion import (
+    avoid_neighbours,
+    closure_envelope,
+    edge_insertion,
+    handle_insertion,
+    swing_margin,
+)
+from .lesson import RimRule
+from .relations import Fact, Reading, Relation, SceneState, public_request
+from .semantics import (
+    DRAWER_ROLES,
+    PROMPT_V5,
+    RECOVERY_PROMPT_V5,
+    ConditionExpr,
+    EntityRef,
+    GoalSpec,
+    ProgramPlan,
+    SpatialRef,
+    verify_program,
+)
+from .skills import (
+    RECEIVER_PART_AFFORDANCES,
+    SkillCandidate,
+    SkillRegistry,
+    default_skill_registry,
+)
+from .transfer_evidence import (
+    LoadFit,
+    box_in_bin,
+    box_signature,
+    fit_box,
+    fit_jaw_end,
+    fit_tall_body,
+    jaw_basis,
+    rim_at_capture,
+    separate_observations,
+    transfer_sweep,
+)
+
+_SIDE_VECTORS: dict[str, np.ndarray] = {
+    "+x": np.array([1.0, 0.0]),
+    "-x": np.array([-1.0, 0.0]),
+    "+y": np.array([0.0, 1.0]),
+    "-y": np.array([0.0, -1.0]),
+    "front": np.array([-1.0, 0.0]),
+    "back": np.array([1.0, 0.0]),
+    "left": np.array([0.0, 1.0]),
+    "right": np.array([0.0, -1.0]),
+}
+
+
+def _missing_depth(frame):
+    """An empty depth buffer projects spurious points at the camera origin."""
+    if frame is None:
+        return True
+    if hasattr(frame, "depth"):
+        depth = frame.depth
+        return depth is None or not np.any(np.isfinite(depth) & (depth > 0))
+    return False
+
+
+def _upright_box_end(before, after, part, center, floor_z, thickness):
+    """An end-on box presents the short dimension and thickness, not the lid."""
+
+    def patch(frame, xy, z):
+        delta = frame.xyz[:, :, :2] - xy
+        take = (np.linalg.norm(delta, axis=2) < 0.05) & (abs(frame.xyz[:, :, 2] - z) < 0.003)
+        if take.sum() < 60:
+            return None
+        points = delta[take]
+        axes = np.linalg.eigh(np.cov(points.T))[1]
+        spans = np.ptp(points @ axes, axis=0)
+        colors = frame.rgb[take].astype(float)
+        return (
+            np.linalg.norm(np.median(points, axis=0)),
+            spans,
+            np.median(colors / np.maximum(1.0, colors.sum(axis=1, keepdims=True)), axis=0),
+        )
+
+    local = after.xyz[np.linalg.norm(after.xyz[:, :, :2] - center[:2], axis=2) < 0.036, 2]
+    if len(local) < 60:
+        return False
+    top = np.quantile(local, 0.98)
+    if abs(top - floor_z - part.span[0]) > 0.008:
+        return False
+    start = patch(before, part.top[:2], part.top[2])
+    end = patch(after, center[:2], top)
+    if start is None or end is None:
+        return False
+    return bool(
+        end[0] < 0.012
+        and np.allclose(end[1], [thickness, part.span[1]], rtol=0.0, atol=0.006)
+        and np.mean(abs(start[2] - end[2])) < 0.04
+    )
+
+
+def _matching_box_top(before, after, part, destination):
+    """Check for the same broad, level lid when a receiver merges the contours."""
+    if part.kind != "box" or not hasattr(before, "rgb") or not hasattr(after, "rgb"):
+        return False
+
+    def lid(frame, center, top=None):
+        radius = 0.5 * np.linalg.norm(part.span) + 0.006
+        delta = frame.xyz - center
+        region = (np.linalg.norm(delta[:, :, :2], axis=2) < radius) & (
+            (delta[:, :, 2] > -0.008) & (delta[:, :, 2] < 0.09)
+        )
+        if region.sum() < 60:
+            return None
+        if top is None:
+            top = np.quantile(frame.xyz[region, 2], 0.98)
+        take = region & (abs(frame.xyz[:, :, 2] - top) < 0.003)
+        if take.sum() < 60:
+            return None
+        xy = delta[take, :2]
+        if np.linalg.norm(np.median(xy, axis=0)) > 0.018:
+            return None
+        rgb = frame.rgb[take].astype(float)
+        chroma = rgb / np.maximum(rgb.sum(axis=1, keepdims=True), 1.0)
+        return np.quantile(chroma, [0.15, 0.5, 0.85], axis=0), len(xy)
+
+    old = lid(before, part.top, part.top[2])
+    new = lid(after, destination)
+    if old is None or new is None:
+        return False
+    return bool(0.45 <= new[1] / old[1] <= 2.2 and np.mean(abs(old[0] - new[0])) < 0.04)
+
+
+class SolverBlocked(RuntimeError):
+    """Structured failure with explicit failure category, alternatives, and evidence digest."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        category: str = "geometric_conflict",
+        alternatives: tuple[str, ...] = (),
+        evidence: dict[str, Any] | None = None,
+    ):
+        super().__init__(reason)
+        self.category = category
+        self.alternatives = tuple(alternatives)
+        self.evidence = dict(evidence or {})
+
+    @property
+    def digest(self) -> str:
+        payload = json.dumps(
+            {
+                "reason": str(self),
+                "category": self.category,
+                "evidence": self.evidence,
+            },
+            sort_keys=True,
+            default=str,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+@dataclass
+class SolverV5(Execution):
+    """Part- and constraint-driven solver using EmbodimentCapability and SkillRegistry."""
+
+    goal: ProgramPlan
+    fixtures: dict[str, Any] = field(default_factory=dict)
+    scene: SceneState = field(default_factory=SceneState)
+    registry: SkillRegistry = field(default_factory=default_skill_registry)
+    capability: EmbodimentCapability | None = None
+    require_explicit_park: bool = False
+    defer_rim_clearance_to_backtrack: bool = False
+    defer_package_clearance_to_backtrack: bool = False
+    landing_mode: str = "cond"
+    successor_lookahead: bool = True
+    instance_bindings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    sibling_snapshots: dict[str, list[np.ndarray]] = field(default_factory=dict)
+    protected_baselines: dict[str, np.ndarray | None] = field(default_factory=dict)
+    pot_slots_used: int = 0
+    goal_deps: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    aux_frames: dict[str, Any] = field(default_factory=dict)
+    _drawer_at_approach: set[str] = field(default_factory=set)
+    _plan_directives_applied: bool = False
+    _protections_initialized: bool = False
+    skipped: dict[str, int] = field(default_factory=dict)
+    protection_losses: dict[str, int] = field(default_factory=dict)
+    release_unknown: str | None = None
+    observation_retries: set[str] = field(default_factory=set)
+    carried_fit: LoadFit | None = None
+    box_signatures: dict[str, np.ndarray | None] = field(default_factory=dict)
+    bystander_tops: dict[str, np.ndarray] = field(default_factory=dict)
+    bin_guard_initialized: bool = False
+    retained_mugs: dict[str, np.ndarray] = field(default_factory=dict)
+    stationary_mugs: tuple[str, ...] = ()
+    cup_profiles: dict[str, CupProfile] = field(default_factory=dict)
+    masked_neighbors: set[str] = field(default_factory=set)
+    protection_gap: tuple[str, int] | None = None
+    bottle_profile: BottleProfile | None = None
+
+    def remaining(self):
+        return self.goal.pending(set(self.completed) | set(self.skipped))
+
+    def recovery_barrier(self):
+        if self.protection_losses:
+            return "protection_lost"
+        if self.protection_gap or self.masked_neighbors:
+            return "protection_unverified"
+        if getattr(self.bot, "release_unconfirmed", False) or getattr(self.bot, "release_pending", False):
+            return "release_unconfirmed"
+        if getattr(self.bot, "grip", 1.) < 0.5:
+            return "payload_unresolved"
+        if self.release_unknown:
+            return "release_unconfirmed"
+        return None
+
+    def _check_siblings(self, label, stage):
+        if not self.sibling_snapshots.get(label):
+            return
+        self.refresh(stage)
+        if self._verify_siblings_preserved(label):
+            return
+        self.bot.hold(3)
+        self.refresh("reobserve neighbouring rims")
+        if not self._verify_siblings_preserved(label):
+            raise SolverBlocked("neighbour not confirmed", category="insufficient_evidence",
+                                evidence={"stage": stage, "recoverable": False})
+
+    def _check_package_load(self, part, grasp, aim, above, rotation):
+        self.carried_fit = None
+        if self._explicit_protected_roles():
+            self.refresh("check protected objects after lift")
+            self._check_explicit_protections(stage="package_lift")
+        if part.kind == "can":
+            for attempt in range(2):
+                result = self.carry_can(part, grasp, aim, above, rotation, require_fit=True)
+                if result is not None:
+                    self.carried_fit = LoadFit(-result, .003, "can_wall", 0)
+                    return result
+                if not attempt:
+                    self.bot.hold(3)
+            return None
+        # A broad face or edge must be visible at the measured lift height,
+        # outside the central strip occupied by the tool.
+        expected = self.bot.p + part.top - grasp
+        for camera in ("agentview", "robot0_eye_in_hand"):
+            frame = self.bot.observe(camera)
+            cloud = frame.xyz.reshape(-1, 3) - expected
+            mask = np.all(abs(cloud[:, :2]) < part.span / 2 + .006, axis=1)
+            mask &= (cloud[:, 2] > -.036) & (cloud[:, 2] < .004)
+            mask &= abs(cloud[:, 0] + part.top[0] - grasp[0]) > .014
+            n = int(mask.sum())
+            self.bot.event("payload_view", item=part.name, camera=camera, points=n,
+                           expected=expected, width=self.bot.width)
+            if part.kind == "box":
+                axes = jaw_basis(self.bot.R)
+                if axes is not None and abs(axes[1, 0]) > 0.08:
+                    fit = fit_jaw_end(
+                        frame, part, expected, self.bot.p, camera, self.bot.R,
+                        self.bot.width * self.capability.gripper_span_m,
+                    )
+                    self.bot.event("jaw_end_fit", item=part.name, camera=camera, axes=axes,
+                                   points=fit.samples if fit else 0,
+                                   offset=fit.offset if fit else None)
+                else:
+                    fit = fit_box(frame, part, expected, self.bot.p, camera)
+                if fit is not None:
+                    self.carried_fit = fit
+                    return fit.correction()
+                continue
+            if part.kind in ("bottle", "carton"):
+                fit = fit_tall_body(frame, part, expected, camera)
+                if fit is not None:
+                    self.carried_fit = fit
+                    return fit.correction()
+        return None
+
+    def _guard_bin_neighbors(self, objects, stage):
+        """Keep the first public observations of uninvolved packages across recovery."""
+        if "uninvolved objects" not in self.goal.protect:
+            return
+        if not self.bin_guard_initialized:
+            involved = {g.subject.role for g in self.goal.goals}
+            involved.update(g.target.role for g in self.goal.goals if g.target)
+            for role, obj in objects.items():
+                if role not in involved and obj.kind != "bin":
+                    self.bystander_tops[role] = np.asarray(obj.top, float).copy()
+                    self.bot.event("protection_baseline", role=role, observed=True,
+                                   xyz=obj.top, observed_at=self.frame_step, source="package_top")
+            self.bin_guard_initialized = True
+        for role, base in self.bystander_tops.items():
+            item = objects.get(role)
+            if item is None or not np.isfinite(item.top).all() or not np.isfinite(base).all():
+                self.bot.event("protection_check", role=role, stage=stage, status="unknown",
+                               observed_at=self.frame_step, source="package_top")
+                raise SolverBlocked(f"unobserved bystander {role}", category="insufficient_evidence",
+                                    evidence={"protected_role": role, "stage": stage})
+            delta = item.top - base
+            drift = float(np.linalg.norm(delta))
+            lost = bool(np.linalg.norm(delta[:2]) > .018 or drift > .020)
+            self.bot.event("protection_check", role=role, stage=stage,
+                           status="violated" if lost else "ok", displacement_3d_m=drift,
+                           observed_at=self.frame_step, source="package_top")
+            if lost:
+                self.protection_losses.setdefault(role, self.frame_step)
+                self.invalidate_role(role, reason="bystander_displaced")
+                raise SolverBlocked(f"bystander moved: {role}", category="protection_violated",
+                                    evidence={"protected_role": role, "recoverable": False})
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.capability = self.capability or resolve_bot_capability(self.bot)
+        self.frame_step = self.bot.steps
+        self.occupied_shapes: dict[str, tuple[np.ndarray, np.ndarray, str]] = {}
+        self._init_explicit_protections()
+
+    def _explicit_protected_roles(self) -> list[str]:
+        roles: list[str] = list(self.stationary_mugs)
+        for item in self.goal.protect:
+            if isinstance(item, str) and item.startswith("preserve:"):
+                role = item.removeprefix("preserve:").strip()
+                if role and role not in roles:
+                    roles.append(role)
+        for goal in self.goal.goals:
+            ref = goal.subject.spatial_ref
+            if not ref or ref.predicate not in ("in", "from") or len(ref.anchors) != 1:
+                continue
+            source = ref.anchors[0]
+            if source not in DRAWER_ROLES or source in roles:
+                continue
+            # Extracting an object alone does not authorize moving the source.
+            if not any((g.verb in ("open", "close") and g.subject.role == source)
+                       or (g.target and g.target.role == source) for g in self.goal.goals):
+                roles.append(source)
+        return roles
+
+    def _observe_protected_role_xyz(self, frame: Any, role: str) -> np.ndarray | None:
+        """Public RGB-D observation of any explicitly protected object role (never uses simulator truth)."""
+        if frame is None or not hasattr(frame, "xyz"):
+            return None
+        # The detector below binds plain roles only. Never discard a selector.
+        if any(marker in role for marker in ("[", "@", "#")):
+            return None
+        base_role = role
+        try:
+            if base_role in DRAWER_ROLES:
+                return vision.source_rail(frame, base_role.split("_")[0],
+                                          baseline=self.protected_baselines.get(role))
+            if base_role == "wine_bottle":
+                try:
+                    return np.asarray(Scene(frame).bottle(), dtype=float)
+                except Unresolved:
+                    if self.bottle_profile is None:
+                        return None
+                    delta = self.bottle_profile.displacement(frame)
+                    if delta is None:
+                        return None
+                    self.bot.event("protection_view", role=role, source="body_and_shoulder",
+                                   displacement=delta, observed_at=self.frame_step)
+                    return self.protected_baselines[role] + delta
+            if base_role in ("white_mug", "yellow_white_mug", "red_mug", "mug"):
+                if role in self.cup_profiles:
+                    delta = self.cup_profiles[role].displacement(frame)
+                    if delta is not None:
+                        self.bot.event("protection_view", role=role, source="cup_wall",
+                                       displacement=delta, observed_at=self.frame_step)
+                        return self.protected_baselines[role] + delta
+                sc = Scene(frame)
+                mugs = self._detect_mugs_all_colors(sc)
+                ck = {"white_mug": "white", "yellow_white_mug": "yellow", "red_mug": "red"}.get(base_role)
+                if ck and ck in mugs:
+                    c = mugs[ck]
+                    if role in self.cup_profiles:
+                        profile = self.cup_profiles[role]
+                        base = self.protected_baselines[role]
+                        # A patch on a carried object may be classified as a
+                        # second mug. Require stationary depth evidence at the
+                        # original location before treating it as an alias.
+                        if (np.linalg.norm(c.xy - base[:2]) > 2 * profile.radius
+                                and np.linalg.norm(c.xy - self.bot.p[:2]) < .045
+                                and abs(c.z - self.bot.p[2]) < .055
+                                and self.bot.grip < .5 and profile.foreground(frame)):
+                            self.bot.event("unbound_foreground", role=role, observed_at=self.frame_step,
+                                           candidate=np.r_[c.xy, c.z])
+                            return None
+                    return np.r_[c.xy, c.z]
+                if base_role == "mug" and len(mugs) == 1:
+                    c = next(iter(mugs.values()))
+                    return np.r_[c.xy, c.z]
+                return None
+            if base_role == "bowl":
+                rims = vision.rims(frame)
+                if len(rims) == 1:
+                    return np.asarray(rims[0].center, dtype=float)
+                return None
+            if base_role in ("plate", "left_plate", "right_plate"):
+                plates = sorted(Scene(frame).plates(), key=lambda obj: float(obj.xy[1]))
+                if not all(np.isfinite(np.r_[obj.xy, obj.z]).all() for obj in plates):
+                    return None
+                if base_role == "plate":
+                    return np.r_[plates[0].xy, plates[0].z] if len(plates) == 1 else None
+                # Protection needs a fresh side assignment even after occlusion.
+                # Never infer a side from a single plate or reuse a hidden receiver.
+                if len(plates) < 2:
+                    return None
+                chosen, other = (0, 1) if base_role == "left_plate" else (-1, -2)
+                if abs(plates[chosen].xy[1] - plates[other].xy[1]) < 0.035:
+                    return None
+                return np.r_[plates[chosen].xy, plates[chosen].z]
+            objs = groceries.detect(frame)
+            if base_role in objs:
+                return np.asarray(objs[base_role].top, dtype=float)
+        except Exception:
+            return None
+        return None
+
+    def _init_explicit_protections(self) -> None:
+        if self._protections_initialized or self.frame is None:
+            return
+        roles = self._explicit_protected_roles()
+        if not roles:
+            self._protections_initialized = True
+            return
+        self._protections_initialized = True
+        for role in roles:
+            xyz = self._observe_protected_role_xyz(self.frame, role)
+            if xyz is not None and (np.shape(xyz) != (3,) or not np.isfinite(xyz).all()):
+                xyz = None
+            self.protected_baselines[role] = None if xyz is None else xyz.copy()
+            self.bot.event(
+                "protection_baseline",
+                role=role,
+                observed=xyz is not None,
+                xyz=None if xyz is None else xyz.tolist(),
+                observed_at=self.frame_step,
+            )
+
+    def _bind_stationary_mugs(self):
+        """Bind visible non-target cups once, before the first flat mug transfer."""
+        colors = {"white": "white_mug", "yellow": "yellow_white_mug", "red": "red_mug"}
+        movable = {g.subject.role for g in self.goal.goals if g.verb == "place"}
+        if ("mug" in movable or not any(
+                g.subject.role in colors.values() and g.verb == "place"
+                and g.target and g.target.role in ("plate", "left_plate", "right_plate")
+                for g in self.goal.goals)):
+            return
+        if self.bot.steps:
+            raise SolverBlocked("late cup baseline", category="invalid_recovery")
+        try:
+            mugs = self._detect_mugs_all_colors(Scene(self.frame))
+        except Unresolved as exc:
+            raise SolverBlocked("ambiguous cup inventory", category="insufficient_evidence") from exc
+        if not movable.intersection(colors.values()).issubset({colors[k] for k in mugs}):
+            raise SolverBlocked("incomplete cup inventory", category="insufficient_evidence")
+        self.stationary_mugs = tuple(colors[k] for k in mugs if colors[k] not in movable)
+        for k, mug in mugs.items():
+            role = colors[k]
+            if role not in self.stationary_mugs or role in self.protected_baselines:
+                continue
+            xyz = np.r_[mug.xy, mug.z]
+            if not np.isfinite(xyz).all():
+                raise SolverBlocked("invalid bystander location", category="insufficient_evidence")
+            self.protected_baselines[role] = xyz
+            profile = CupProfile.bind(self.frame, mug)
+            if profile is not None:
+                self.cup_profiles[role] = profile
+            self.bot.event("protection_baseline", role=role, observed=True, source="non_target_cup",
+                           xyz=xyz, observed_at=self.frame_step)
+
+    def check_opening_protection(self):
+        """Only a stationary second read may fill a missing initial observation."""
+        self._bind_stationary_mugs()
+        missing = [k for k, v in self.protected_baselines.items() if v is None]
+        if missing:
+            self.refresh("opening protection reread")
+            for role in missing:
+                xyz = self._observe_protected_role_xyz(self.frame, role)
+                if xyz is not None and np.shape(xyz) == (3,) and np.isfinite(xyz).all():
+                    self.protected_baselines[role] = xyz.copy()
+                    self.bot.event("protection_baseline", role=role, observed=True,
+                                   xyz=xyz.tolist(), observed_at=self.frame_step)
+        self._check_explicit_protections(stage="before_first_control")
+        if "wine_bottle" in self.protected_baselines and self.bottle_profile is None:
+            self.bottle_profile = BottleProfile.bind(self.frame, self.protected_baselines["wine_bottle"])
+
+    def _separated_hidden_cup(self, role, base, frame):
+        """Bound a temporary camera obstruction during a remote vertical carry.
+
+        This cannot certify a retained relation or override an explicit obligation.
+        """
+        profile = self.cup_profiles.get(role)
+        if (profile is None or "preserve:" + role in self.goal.protect or not profile.foreground(frame)
+                or self.capability.forearm_overlap is None):
+            return False
+        bot = self.bot
+        if (not np.isfinite(bot.q).all() or not np.isfinite(bot.R).all()
+                or not np.isfinite(bot.p).all() or not np.isfinite(bot.grip)
+                or bot.R[2, 2] > -.98):
+            return False
+        # Test the complete vertical neighbourhood, not just the rim. Include
+        # the radial handle, tracking margin and the centreline sampling error.
+        radius = profile.radius + .042
+        axis = np.tile(base, (25, 1))
+        axis[:, 2] = np.linspace(base[2] - .175, base[2] + .01, 25)
+        local = (axis - bot.p) @ bot.R
+        hx, hy, hz = self.capability.tool_envelope_m
+        lo, hi = np.array([-hx, -hy, -hz-.05]), np.array([hx, hy, .025])
+        margin = np.min(np.linalg.norm(local - np.clip(local, lo, hi), axis=1)) - radius
+        if margin <= 0:
+            return False
+        if bot.grip < .5 or getattr(bot, "release_pending", False):
+            # Only the measured, bounded package or a single rim grasp can
+            # traverse a hidden interval. No tilted handle carry is eligible.
+            payload = getattr(self, "_payload_radius", None)
+            if payload is None or np.linalg.norm(bot.p[:2] - base[:2]) <= radius + payload:
+                return False
+        a = np.linspace(0., 2*np.pi, 24, endpoint=False)
+        ring = np.c_[np.cos(a), np.sin(a), np.zeros(len(a))]
+        shell = (axis[:, None, :] + radius * ring).reshape(-1, 3)
+        if self.capability.forearm_overlap(np.vstack([shell, axis]), bot.q):
+            return False
+        self.bot.event("occlusion_clearance", role=role, body_margin_m=float(margin),
+                       observed_at=bot.steps, status="pending")
+        return True
+
+    def _clear_obstructed_view(self):
+        """Finish an empty-hand retreat before another skill can use the scene."""
+        if not self.masked_neighbors:
+            return
+        bot = self.bot
+        if (self.protection_losses or self.protection_gap or self.release_unknown
+                or bot.grip != 1. or not np.isfinite(bot.width) or bot.width < .90
+                or getattr(bot, "release_verified_at", -1) < 0 or getattr(bot, "release_unconfirmed", False)
+                or getattr(bot, "release_pending", False)
+                or not np.isfinite(bot.p).all() or bot.R[2, 2] > -.98):
+            raise SolverBlocked("cannot retreat with unresolved payload", category="insufficient_evidence")
+        target = bot.p.copy()
+        target[2] = max(target[2] + .12, .36)
+        path = Route.start(bot, capability=self.capability).extend([target], bot.R)
+        if path is None or path.ticks + 12 > bot.limit - bot.steps:
+            raise SolverBlocked("no reachable viewing position", category="geometric_conflict")
+        bot.event("observe_retreat", target=target, hidden=sorted(self.masked_neighbors))
+        if not bot.move(target, bot.R, speed=.006):
+            raise SolverBlocked("viewing retreat interrupted", category="motion_stalled")
+        self.refresh("reobserve after empty withdrawal")
+        self._check_explicit_protections(stage="after_viewing_retreat")
+
+    def monitor_control(self):
+        """Check the actual post-control public frame before any subsequent command."""
+        if self.protection_gap or self.protection_losses:
+            raise SolverBlocked("unresolved protection history", category="protection_violated")
+        # Keep planning observations separate. A later read must not silently
+        # replace a decision input while a grasp is being executed.
+        prior, when = self.frame, self.frame_step
+        try:
+            self.frame, self.frame_step = self.bot.observe(), self.bot.steps
+            self._check_explicit_protections(stage="control")
+        finally:
+            self.frame, self.frame_step = prior, when
+
+    def _check_explicit_protections(self, *, stage: str, tol_xy_m: float = 0.018, tol_3d_m: float = 0.020) -> None:
+        """Check explicit protections at skill boundaries using public RGB-D."""
+        roles = self._explicit_protected_roles()
+        if not roles:
+            return
+        if self.frame is None:
+            raise SolverBlocked("missing protection frame", category="insufficient_evidence")
+        if not self._protections_initialized:
+            self._init_explicit_protections()
+        for role in roles:
+            base = self.protected_baselines.get(role)
+            if base is None:
+                # Never mark missing baseline as verified safe!
+                self.bot.event(
+                    "protection_check",
+                    role=role,
+                    stage=stage,
+                    status="unknown",
+                    reason="missing_baseline_observation",
+                    observed_at=self.frame_step,
+                )
+                raise SolverBlocked(
+                    f"no initial observation of protected {role}",
+                    category="insufficient_evidence",
+                    evidence={"protected_role": role, "recoverable": False},
+                )
+            now = self._observe_protected_role_xyz(self.frame, role)
+            if now is None and stage == "control":
+                # The lost sample must be reacquired at the same physical state.
+                reread = self.bot.observe()
+                now = self._observe_protected_role_xyz(reread, role)
+                if now is None and role in self.cup_profiles and self.bot.grip < .5:
+                    delta = self.cup_profiles[role].visible_upper_wall(reread)
+                    if delta is not None:
+                        now = base + delta
+                        self.bot.event("protection_view", role=role, source="upper_cup_wall",
+                                       displacement=delta, observed_at=self.frame_step)
+                if now is None and self._separated_hidden_cup(role, base, reread):
+                    self.masked_neighbors.add(role)
+                    self.bot.event("protection_check", role=role, stage=stage, status="occluded",
+                                   observed_at=self.frame_step)
+                    continue
+            if now is None or np.shape(now) != (3,) or not np.isfinite(now).all():
+                if stage == "control":
+                    self.protection_gap = (role, self.frame_step)
+                self.bot.event(
+                    "protection_check",
+                    role=role,
+                    stage=stage,
+                    status="unknown",
+                    reason="protected_object_unobserved",
+                    baseline=base.tolist(),
+                    observed_at=self.frame_step,
+                )
+                raise SolverBlocked(
+                    f"protected object {role} unobserved after {stage}",
+                    category="insufficient_evidence",
+                    alternatives=() if stage == "before_first_control" else ("rescan", "observe"),
+                    evidence={"protected_role": role, "stage": stage},
+                )
+            if role in self.masked_neighbors:
+                self.masked_neighbors.remove(role)
+                self.bot.event("neighbor_reobserved", role=role, observed_at=self.frame_step)
+            d_xy = float(np.linalg.norm(now[:2] - base[:2]))
+            d_3d = float(np.linalg.norm(now - base))
+            # Reserve 2 mm of the 8 mm fixture tolerance for observation error.
+            violated = bool(d_xy > tol_xy_m or d_3d > tol_3d_m
+                            or (role in DRAWER_ROLES and d_3d > .006))
+            self.bot.event(
+                "protection_check",
+                role=role,
+                stage=stage,
+                status="violated" if violated else "ok",
+                displacement_xy_m=round(d_xy, 5),
+                displacement_3d_m=round(d_3d, 5),
+                baseline=base.tolist(),
+                observed=now.tolist(),
+                observed_at=self.frame_step,
+            )
+            if violated:
+                self.protection_losses.setdefault(role, self.frame_step)
+                self.invalidate_role(role, reason=f"protection_violated:{stage}")
+                raise SolverBlocked(
+                    f"explicit protection violated for {role} (d_xy={d_xy:.4f}m, d_3d={d_3d:.4f}m)",
+                    category="protection_violated",
+                    alternatives=(),
+                    evidence={
+                        "protected_role": role,
+                        "stage": stage,
+                        "displacement_xy_m": round(d_xy, 5),
+                        "displacement_3d_m": round(d_3d, 5),
+                        "recoverable": False,
+                    },
+                )
+
+    def refresh(self, reason, *, clear=False):
+        super().refresh(reason, clear=clear)
+        self.frame_step = self.bot.steps
+        if not _missing_depth(self.frame):
+            return
+        # Invalid depth projects every pixel to the camera centre. Reject that
+        # frame before any object detector can interpret the cloud as absence.
+        self.bot.event("depth_missing", reason=reason, retained=dict(self.completed))
+        self.frame = self.bot.observe()
+        if _missing_depth(self.frame):
+            raise SolverBlocked("camera depth unavailable", category="sensor_unavailable",
+                                alternatives=("observe",), evidence={"camera": "agentview"})
+        self.bot.event("depth_reacquired", reason=reason, observed_at=self.frame_step)
+
+    def measure(self, role, part, xyz, tolerance, camera="agentview", *, observed_at=None):
+        tick = self.frame_step if observed_at is None else observed_at
+        reading = Reading(
+            part, tuple(float(v) for v in xyz), tick, tolerance, frame=self.capability.frame, camera=camera
+        )
+        self.scene.measure(role, reading)
+        self.bot.event(
+            "binding",
+            role=role,
+            observed_at=tick,
+            **{k: v for k, v in asdict(reading).items() if k != "step"},
+        )
+
+    def invalidate_dependents(
+        self,
+        role: str,
+        *,
+        reason: str = "dependency_invalidated",
+        preserve_containment: bool = False,
+    ) -> list[str]:
+        """Revoke any completed goal whose tracked dependencies include `role`.
+
+        When `preserve_containment=True` (e.g. closing a drawer or microwave door around an
+        already-contained object), keep completed `place:in(*, role)` goals intact.
+        """
+        retained = {k: v for k, v in self.scene.facts.items()
+                    if preserve_containment and k.startswith("place:in(") and f",{role})" in k}
+        self.scene.invalidate(role)
+        self.scene.facts.update(retained)
+        revoked: list[str] = []
+        for gkey in list(self.completed):
+            if preserve_containment and gkey.startswith("place:in(") and f",{role})" in gkey:
+                continue
+            deps = self.goal_deps.get(gkey, ())
+            if role in deps or any(d.split("[", 1)[0].split("@", 1)[0] == role for d in deps):
+                self.completed.pop(gkey, None)
+                self.scene.facts[gkey] = Fact(None, deps, self.bot.steps)
+                revoked.append(gkey)
+        if revoked:
+            self.bot.event(
+                "invalidate_completed",
+                role=role,
+                revoked_goals=revoked,
+                reason=reason,
+                step=self.bot.steps,
+            )
+        return revoked
+
+    def invalidate_role(
+        self,
+        *roles: str,
+        reason: str = "state_changed",
+        clear_binding: bool = True,
+        preserve_containment: bool = False,
+    ) -> list[str]:
+        """Unified state invalidation: scene readings, instance bindings, fixture caches, and dependent completions."""
+        revoked: list[str] = []
+        for role in roles:
+            revoked.extend(
+                self.invalidate_dependents(
+                    role, reason=reason, preserve_containment=preserve_containment
+                )
+            )
+            if clear_binding:
+                base = role.split("[", 1)[0].split("@", 1)[0]
+                is_dir_plate = role in ("left_plate", "right_plate")
+                for bkey, bval in self.instance_bindings.items():
+                    if is_dir_plate:
+                        match = bkey == role
+                    else:
+                        match = bkey == role or bkey.split("[", 1)[0].split("@", 1)[0] == base
+                    if match:
+                        bval["stale"] = True
+                        bval["invalidated_at"] = self.bot.steps
+                for fkey in list(self.fixtures):
+                    fbase = fkey.split("[", 1)[0].split("@", 1)[0]
+                    if is_dir_plate:
+                        fmatch = fkey == role
+                    else:
+                        fmatch = (
+                            fkey == role
+                            or fbase == base
+                            or (base == "plate" and fbase in ("left_plate", "right_plate", "plate"))
+                        )
+                    if fmatch:
+                        self.fixtures.pop(fkey, None)
+        return revoked
+
+    def verify_goal(
+        self,
+        goal: GoalSpec,
+        verdict: bool | None,
+        *,
+        diagnosis: str | None = None,
+        evidence_source: str | None = None,
+        observed_at: int | None = None,
+        **evidence,
+    ):
+        deps = (goal.subject.label, goal.target.label) if goal.target else (goal.subject.label,)
+        tick = self.frame_step if observed_at is None else observed_at
+        fact = Fact(verdict, deps, tick)
+        self.scene.facts[goal.key] = fact
+        diag = diagnosis or ("confirmed" if verdict is True else ("unknown" if verdict is None else "failed"))
+        src = evidence_source or evidence.get("camera", "agentview")
+        self.bot.event(
+            "relation",
+            key=goal.key,
+            legacy_key=goal.legacy_key,
+            fact=asdict(fact),
+            diagnosis=diag,
+            evidence_source=src,
+            observed_at=tick,
+        )
+        self.bot.event(
+            "witness",
+            relation=goal.key,
+            verdict=verdict,
+            diagnosis=diag,
+            evidence_source=src,
+            observed_at=tick,
+            **evidence,
+        )
+        if verdict is not True:
+            if goal.verb == "place":
+                self.release_unknown = goal.key
+            self.invalidate_dependents(goal.subject.label, reason=f"unconfirmed:{goal.key}:{diag}")
+            cat = "insufficient_evidence" if verdict is None else "verification_failed"
+            alts = ("rescan", "observe") if verdict is None else ("rescan",)
+            raise SolverBlocked(
+                f"unconfirmed {goal.key} ({diag})",
+                category=cat,
+                alternatives=alts,
+                evidence={
+                    "goal": goal.key,
+                    "verdict": verdict,
+                    "diagnosis": diag,
+                    "evidence_source": src,
+                    "observed_at": tick,
+                },
+            )
+        self.goal_deps[goal.key] = deps
+        self.completed[goal.key] = self.bot.steps
+        if (goal.verb == "place" and goal.subject.role in ("white_mug", "yellow_white_mug", "red_mug")
+                and self.remaining() and evidence.get("observed") is not None):
+            self.retained_mugs.setdefault(goal.subject.role, np.array(evidence["observed"], float).copy())
+
+    def _check_retained_mugs(self, stage):
+        """Invalidate a displaced placement. Never infer loss just from occlusion."""
+        if not self.retained_mugs:
+            return
+        self.refresh("check retained placements")
+        for role, base in self.retained_mugs.items():
+            now = self._observe_protected_role_xyz(self.frame, role)
+            if now is None:
+                camera = "robot0_eye_in_hand"
+                self.aux_frames[camera] = self.bot.observe(camera)
+                self.bot.event("alternate_view", reason="retained placement occluded", camera=camera)
+                self.refresh("recheck retained placement")
+                now = self._observe_protected_role_xyz(self.frame, role)
+            if now is None or not np.isfinite(now).all():
+                self.bot.event("retained_check", role=role, stage=stage, status="unknown")
+                raise SolverBlocked("retained placement not visible", category="insufficient_evidence",
+                                    alternatives=("observe", "rescan"), evidence={"protected_role": role})
+            drift = float(np.linalg.norm(now[:2] - base))
+            self.bot.event("retained_check", role=role, stage=stage, displacement_xy_m=drift,
+                           status="violated" if drift > .018 else "ok")
+            if drift > .018:
+                self.protection_losses.setdefault(role, self.bot.steps)
+                self.invalidate_role(role, reason="lost placement")
+                raise SolverBlocked("retained mug displaced", category="protection_violated")
+
+    def _eval_condition(self, cond: ConditionExpr, context: dict[str, Any]) -> bool:
+        val = False
+        if cond.predicate == "clear":
+            val = bool(context.get("corridor_clear", True))
+        elif cond.predicate == "occluded":
+            val = bool(context.get("occluded", False))
+        elif cond.predicate == "blocked":
+            val = bool(context.get("blocked", False))
+        elif cond.predicate == "holds":
+            key = cond.args[0]
+            val = key in self.completed
+        return (not val) if cond.negated else val
+
+    def _eval_goal_condition(self, cond: ConditionExpr) -> bool:
+        """Evaluate a grounded goal condition strictly from public RGB-D (rescan or block if unknown)."""
+        if cond.predicate in ("is_open", "is_closed"):
+            role = cond.args[0]
+            try:
+                _roof, bar, closed, facing = self._rails(role)
+            except SolverBlocked:
+                if hasattr(self.bot, "hold"):
+                    self.bot.hold(4)
+                    self.refresh(f"rescan condition {role}")
+                _roof, bar, closed, facing = self._rails(role)
+            opening = float(facing * (bar[1] - closed[1]))
+            if not np.isfinite(opening) or 0.012 < opening < 0.06:
+                raise SolverBlocked(
+                    f"ambiguous opening for {role}", category="insufficient_evidence",
+                    alternatives=("rescan",),
+                )
+            val = opening >= 0.06 if cond.predicate == "is_open" else opening <= 0.012
+            result = (not val) if cond.negated else val
+            self.bot.event(
+                "condition_eval",
+                condition=cond.to_dict(),
+                role=role,
+                opening_m=round(opening, 4),
+                value=result,
+            )
+            return result
+        raise SolverBlocked(
+            f"unsupported runtime goal condition: {cond.predicate}",
+            category="capability_missing",
+            evidence={"condition": cond.to_dict()},
+        )
+
+    def _should_park_role(self, role: str, *, corridor_clear: bool) -> bool:
+        if role in self.goal.park_roles:
+            return True
+        ctx = {"corridor_clear": corridor_clear}
+        for d in self.goal.directives:
+            if d.kind == "park" and d.args and d.args[0] == role:
+                if d.condition is None or self._eval_condition(d.condition, ctx):
+                    return True
+        return False
+
+    # ------------------------------------------------------------------
+    # Spatial Referent Instance Binding (public RGB-D only, no task IDs)
+    # ------------------------------------------------------------------
+
+    def _detect_bowls_with_plate(self, spatial_ref: SpatialRef | None):
+        guard = None
+        if spatial_ref is not None:
+            if "plate" in spatial_ref.anchors or "ramekin" in spatial_ref.anchors:
+                guard = "by_ramekin"
+            elif spatial_ref.anchors == ("table_center",):
+                guard = "by_plate"
+        plate, candidates = reacquire.detections(self.frame, guard)
+        if not candidates:
+            candidates = vision.rims(self.frame)
+        if plate is None:
+            plate = vision.find_plate(self.frame)
+        return plate, candidates
+
+    def _select_bowl_by_spatial_ref(
+        self, frame, candidates: list[vision.Rim], plate: np.ndarray | None, ref: SpatialRef
+    ) -> vision.Rim | None:
+        pred, anchors = ref.predicate, ref.anchors
+        if pred == "between" and set(anchors) == {"plate", "ramekin"}:
+            if plate is None:
+                return None
+            dish = reacquire._small_dish(frame)
+            if dish is None:
+                return None
+            found = reacquire.between(candidates, plate, dish)
+            if found is not None:
+                return found
+            return vision.choose_bowl(frame, candidates, "between", plate)
+
+        anchor = anchors[0]
+        if pred == "in" and anchor == "top_drawer":
+            return vision.choose_bowl(frame, candidates, "drawer", plate)
+        if pred == "on" and anchor == "cabinet_top":
+            return vision.choose_bowl(frame, candidates, "cabinet", plate)
+        if pred == "on" and anchor == "stove":
+            return vision.choose_bowl(frame, candidates, "stove", plate)
+        if pred in ("next_to", "on") and anchor == "cookies_box":
+            if plate is None:
+                plate = vision.find_plate(frame)
+            if plate is not None:
+                if pred == "on":
+                    # Elevated bowl perched on top of cookies box
+                    ck = vision._cookies(frame, plate)
+                    if ck is not None:
+                        high = [
+                            b
+                            for b in candidates
+                            if 0.045 < b.center[2] < 0.088
+                            and np.linalg.norm(b.center[:2] - ck) < 0.11
+                        ]
+                        if len(high) == 1:
+                            return high[0]
+                return vision.choose_bowl(frame, candidates, "cookies", plate)
+        if pred in ("next_to", "on") and anchor == "ramekin":
+            dish = reacquire._small_dish(frame)
+            if pred == "on":
+                if dish is not None:
+                    high = [
+                        b
+                        for b in candidates
+                        if b.center[2] > 0.048 and np.linalg.norm(b.center[:2] - dish[:2]) < 0.10
+                    ]
+                    if len(high) == 1:
+                        return high[0]
+            chosen = vision.choose_bowl(frame, candidates, "ramekin", plate)
+            if chosen is not None:
+                return chosen
+            if dish is not None and candidates:
+                dists = np.array([np.linalg.norm(b.center[:2] - dish[:2]) for b in candidates])
+                if len(dists) == 1 or np.diff(np.sort(dists)[:2])[0] >= 0.035:
+                    if float(dists.min()) < 0.21:
+                        return candidates[int(dists.argmin())]
+            return None
+        if pred == "next_to" and anchor == "plate":
+            if plate is None:
+                return None
+            chosen = vision.choose_bowl(frame, candidates, "plate", plate)
+            if chosen is not None:
+                return chosen
+            # Fallback using relative plate vs ramekin landmarks when two upright bowls exist
+            if len(candidates) == 2:
+                dish = reacquire._small_dish(frame)
+                for i in (0, 1):
+                    if reacquire._separate_landmarks(candidates[i], candidates[1 - i], plate, dish):
+                        return candidates[i]
+            return None
+        if pred == "from" and anchor == "table_center":
+            return vision.choose_bowl(frame, candidates, "center", plate)
+        return None
+
+    def bind_bowl_for_goal(self, goal: GoalSpec, *, near: np.ndarray | None = None) -> tuple[vision.Rim, np.ndarray | None]:
+        ref = goal.subject.spatial_ref
+        label = goal.subject.label
+
+        if near is not None:
+            plate, candidates = self._detect_bowls_with_plate(ref)
+            close = [r for r in candidates if np.linalg.norm(r.center[:2] - near[:2]) < 0.075]
+            if len(close) != 1:
+                raise SolverBlocked(
+                    "cannot re-bind bowl near expected location",
+                    category="insufficient_evidence",
+                    alternatives=("rescan",),
+                    evidence={"near": [round(float(v), 3) for v in near[:2]], "count": len(close)},
+                )
+            return close[0], plate
+
+        # A stale measurement invalidates the pose, never the initial identity.
+        if label in self.instance_bindings:
+            bound_xy = np.asarray(self.instance_bindings[label]["latest_xyz"], dtype=float)
+            plate, candidates = self._detect_bowls_with_plate(ref)
+            close = [r for r in candidates if np.linalg.norm(r.center[:2] - bound_xy[:2]) < 0.065]
+            if len(close) == 1 and not any(
+                np.linalg.norm(close[0].center[:2] - s[:2]) < .025
+                for s in self.sibling_snapshots.get(label, ())
+            ):
+                self.instance_bindings[label].update(latest_xyz=close[0].center.tolist(),
+                                                     stale=False, observed_at=self.frame_step)
+                return close[0], plate
+            raise SolverBlocked("bound rim missing or ambiguous", category="insufficient_evidence",
+                                alternatives=("observe", "rescan"), evidence={"role": label})
+
+        # Fresh initial binding (honors spatial_ref and positional qualifiers leftmost/rightmost)
+        qualifiers = getattr(goal.subject, "qualifiers", ())
+        for attempt in range(2):
+            if attempt > 0:
+                self.bot.hold(16)
+                self.refresh("settle before spatial binding")
+            plate, candidates = self._detect_bowls_with_plate(ref)
+            if ref is None:
+                if "leftmost" in qualifiers or "rightmost" in qualifiers:
+                    if len(candidates) < 2:
+                        continue
+                    ordered = sorted(candidates, key=lambda r: float(r.center[1]))
+                    gap = (
+                        float(ordered[1].center[1] - ordered[0].center[1])
+                        if "leftmost" in qualifiers
+                        else float(ordered[-1].center[1] - ordered[-2].center[1])
+                    )
+                    if gap < 0.035:
+                        raise SolverBlocked(
+                            f"ambiguous {'leftmost' if 'leftmost' in qualifiers else 'rightmost'} bowl (gap={gap:.3f}m)",
+                            category="insufficient_evidence",
+                            alternatives=("observe", "rescan"),
+                            evidence={"visible_bowls": len(ordered), "y_gap_m": round(gap, 4)},
+                        )
+                    chosen = ordered[0] if "leftmost" in qualifiers else ordered[-1]
+                    self._record_bowl_instance(label, chosen, candidates, ref)
+                    return chosen, plate
+                if len(candidates) == 1:
+                    chosen = candidates[0]
+                    self._record_bowl_instance(label, chosen, candidates, ref)
+                    return chosen, plate
+                if len(candidates) > 1:
+                    raise SolverBlocked(
+                        f"ambiguous bowl ({len(candidates)} visible) without spatial referent",
+                        category="insufficient_evidence",
+                        alternatives=("observe", "rescan"),
+                        evidence={"visible_bowls": len(candidates)},
+                    )
+            else:
+                chosen = self._select_bowl_by_spatial_ref(self.frame, candidates, plate, ref)
+                if chosen is not None:
+                    self._record_bowl_instance(label, chosen, candidates, ref)
+                    return chosen, plate
+
+        raise SolverBlocked(
+            f"cannot resolve bowl for {label}",
+            category="insufficient_evidence",
+            alternatives=("rescan", "observe"),
+            evidence={"spatial_ref": ref.spec if ref else None},
+        )
+
+    def _record_bowl_instance(
+        self, label: str, chosen: vision.Rim, all_candidates: list[vision.Rim], ref: SpatialRef | None
+    ) -> None:
+        siblings = [
+            r.center.copy()
+            for r in all_candidates
+            if np.linalg.norm(r.center - chosen.center) > 0.04
+        ]
+        self.instance_bindings[label] = {
+            "instance_id": f"{label}@step{self.frame_step}",
+            "initial_xyz": chosen.center.tolist(),
+            "latest_xyz": chosen.center.tolist(),
+            "spatial_ref": ref.spec if ref else None,
+            "siblings_initial": [s.tolist() for s in siblings],
+            "observed_at": self.frame_step, "tolerance_m": .01,
+        }
+        # Subsequent grasps must not reset the protection reference after contact.
+        self.sibling_snapshots.setdefault(label, siblings)
+        self.bot.event(
+            "instance_bind",
+            role=label,
+            instance_id=self.instance_bindings[label]["instance_id"],
+            initial_xyz=chosen.center,
+            sibling_count=len(siblings),
+            spatial_ref=ref.spec if ref else None,
+        )
+
+    def _verify_siblings_preserved(self, label: str) -> bool:
+        siblings = self.sibling_snapshots.get(label, ())
+        if not siblings:
+            return True
+        _, current = reacquire.detections(self.frame, "by_ramekin")
+        matched = set()
+        for orig in siblings:
+            near = [i for i, r in enumerate(current) if np.linalg.norm(r.center[:2] - orig[:2]) < .025]
+            self.bot.event("neighbour_check", baseline=orig, matches=len(near), observed_at=self.frame_step)
+            if len(near) != 1 or near[0] in matched:
+                return False
+            matched.add(near[0])
+        return True
+
+    # ------------------------------------------------------------------
+    # Skill Executors (selected by SkillSpec.name, never by task ID)
+    # ------------------------------------------------------------------
+
+    def _execute_package_transfer(self, candidate: SkillCandidate) -> None:
+        self._execute_package_skill(candidate, grasp_method="top")
+
+    def _execute_package_tilted_transfer(self, candidate: SkillCandidate) -> None:
+        self._execute_package_skill(candidate, grasp_method="tilted")
+
+    def _execute_package_skill(self, candidate: SkillCandidate, *, grasp_method: str) -> None:
+        goals = candidate.goals
+        primary = goals[0]
+        assert primary.target is not None
+        target_role = primary.target.role
+        target_parts = RECEIVER_PART_AFFORDANCES.get(target_role, ())
+
+        # Case A: adjacent surface (e.g. chocolate_pudding right_of plate, butter left_of right_plate)
+        if primary.relation in ("right_of", "left_of"):
+            self._execute_adjacent_package(primary)
+            return
+
+        # Case B: open bin (basket / wooden_tray) — supports 1 or 2 mixed packages
+        if "open_bin" in target_parts and primary.relation == "in":
+            # A causal successor cannot execute yet, but it still needs
+            # floor area and a withdrawal path after this placement.
+            remaining = self.remaining()
+            if self.goal.ordered and len(goals) == 1 and len(remaining) >= 2 and primary == remaining[0]:
+                successor = remaining[1]
+                if (successor.condition is None and successor.relation == "in"
+                        and successor.target == primary.target
+                        and successor.subject.role != primary.subject.role
+                        and candidate.skill.matches(successor, self.capability)[0]):
+                    goals = (primary, successor)
+                    self.bot.event("reserve_next_payload", first=primary.key, second=successor.key)
+            self._execute_bin_packages(goals, grasp_method=grasp_method)
+            return
+
+        # Case C: bowl cavity or flat surface (cream_cheese on bowl, or novel package on plate/cabinet_top/stove)
+        self._execute_surface_or_cavity_package(primary, target_parts, grasp_method=grasp_method)
+
+    def _detect_packages_with_retry(self, required_names: list[str], *, need_receiver: str | None = None):
+        objects = groceries.detect(self.frame)
+        missing = [n for n in required_names if n not in objects]
+        if need_receiver and need_receiver not in objects:
+            missing.append(need_receiver)
+        if missing:
+            self.bot.event("local_recovery", reason="unresolved package", missing=missing)
+            self.aux_frames["robot0_eye_in_hand"] = self.bot.observe("robot0_eye_in_hand")
+            self.bot.event("alternate_view",reason="occluded package",camera="robot0_eye_in_hand")
+            self.refresh("retry package detection")
+            objects = groceries.detect(self.frame)
+            missing = [n for n in required_names if n not in objects]
+            if need_receiver and need_receiver not in objects:
+                missing.append(need_receiver)
+            if missing:
+                raise SolverBlocked(
+                    f"unresolved package after rescan: {', '.join(missing)}",
+                    category="insufficient_evidence",
+                    alternatives=("rescan", "observe"),
+                    evidence={"missing": missing},
+                )
+        return objects
+
+    def _execute_bin_packages(self, goals: tuple[GoalSpec, ...], *, grasp_method: str = "top") -> None:
+        bot = self.bot
+        receiver = goals[0].target.role
+        if self.occupied_shapes:
+            self.refresh("plan next package")
+        needed = [g.subject.role for g in goals if g.key not in self.completed]
+        objects = self._detect_packages_with_retry(needed, need_receiver=receiver)
+        self._guard_bin_neighbors(objects, "before_bin_transfer")
+        basket = objects[receiver]
+        self.measure(receiver, "rim", basket.top, 0.006)
+        parts = [objects[name] for name in needed]
+        for part in parts:
+            self.measure(part.name, part.kind, part.top, 0.006)
+        cloud = groceries._obstacle_cloud(self.frame, bot.p, objects)
+
+        # Preflight vertical top-down vs tilted end-grasp clearance BEFORE issuing motion
+        eff_approaches = dict(self.goal.approaches)
+        for part in parts:
+            avoid = self.goal.avoid_sides.get(part.name, ())
+            top_g = constrained_package_grasp(part, cloud, avoid_sides=avoid, approach="top_only")
+            tilt_g = constrained_package_grasp(part, cloud, avoid_sides=avoid, approach="tilted")
+            top_risk = int(top_g[2]) if top_g is not None else 999
+            tilt_risk = int(tilt_g[2]) if tilt_g is not None else 999
+            if grasp_method == "top":
+                top_blocked = (
+                    top_risk >= 15
+                    and tilt_g is not None
+                    and tilt_risk < top_risk
+                    and eff_approaches.get(part.name) not in ("top", "tilted")
+                )
+                bot.event(
+                    "package_preflight",
+                    item=part.name,
+                    method="package_transfer",
+                    top_risk=top_risk,
+                    tilted_risk=tilt_risk,
+                    feasible=not top_blocked,
+                )
+                if top_blocked:
+                    raise SolverBlocked(
+                        f"vertical top-down corridor obstructed for {part.name} (top_risk={top_risk}, tilted_risk={tilt_risk})",
+                        category="geometric_conflict",
+                        alternatives=("approach", "avoid_side"),
+                        evidence={"item": part.name, "top_risk": top_risk, "tilted_risk": tilt_risk},
+                    )
+                if eff_approaches.get(part.name) != "tilted":
+                    eff_approaches[part.name] = "top_only"
+            else:
+                needs_tilted = (
+                    len(parts) == 1
+                    or eff_approaches.get(part.name) == "tilted"
+                    or (top_risk >= 15 and tilt_g is not None and tilt_risk < top_risk)
+                )
+                bot.event(
+                    "package_preflight",
+                    item=part.name,
+                    method="package_tilted_transfer",
+                    top_risk=top_risk,
+                    tilted_risk=tilt_risk,
+                    needs_tilted=needs_tilted,
+                    feasible=(tilt_g is not None) if needs_tilted else True,
+                )
+                if needs_tilted:
+                    if tilt_g is None:
+                        raise SolverBlocked(
+                            f"no feasible tilted end-grasp for {part.name}",
+                            category="geometric_conflict",
+                            alternatives=("avoid_side",),
+                            evidence={"item": part.name},
+                        )
+                    eff_approaches[part.name] = "tilted"
+                else:
+                    eff_approaches[part.name] = "top_only"
+
+        occupied_arg = [
+            (xy, float(np.min(ext)) if kind == "can" else ext)
+            for xy, ext, kind in self.occupied_shapes.values()
+        ]
+        # Honor prefer_order if set
+        ordered = self.goal.ordered
+        if not ordered and self.goal.preferred_order and len(parts) > 1:
+            rank = {r: i for i, r in enumerate(self.goal.preferred_order)}
+            parts = sorted(parts, key=lambda p: rank.get(p.name, 99))
+            ordered = True
+
+        choice = pack_general(
+            bot,
+            basket,
+            parts,
+            occupied_arg,
+            cloud,
+            ordered=ordered,
+            avoid_sides=self.goal.avoid_sides,
+            approaches=eff_approaches,
+            capability=self.capability,
+            successor_lookahead=self.successor_lookahead,
+        )
+        if choice is None:
+            raise SolverBlocked(
+                "no compatible packing and withdrawal",
+                category="geometric_conflict",
+                alternatives=("avoid_side", "approach", "prefer_order"),
+                evidence={"pending": needed, "occupied": len(self.occupied_shapes), "method": grasp_method},
+            )
+        part = choice.part
+        if part.kind == "box":
+            self.box_signatures[part.name] = box_signature(self.frame, part)
+        # A second item changes the available space, not the bin identity.
+        if ordered and part.name != needed[0]:
+            raise SolverBlocked("packing violates explicit order", category="geometric_conflict")
+        self.invalidate_role(part.name, reason="bin_package_transfer")
+        destination = basket.top + np.r_[choice.offset, 0.0]
+        def lift_cb(item, grasp, aim, above, rotation):
+            correction = self._check_package_load(item, grasp, aim, above, rotation)
+            if correction is None:
+                return None
+            if hasattr(bot,"entry_clear") and not bot.entry_clear():
+                bot.event("entry_stopped",item=item.name,width=bot.width,remaining=bot.limit-bot.steps)
+                if bot.width < .08:
+                    return None
+                correction = self._check_package_load(item,grasp,aim,above,rotation)
+                if correction is None or not bot.entry_clear():
+                    return None
+                bot.event("entry_resumed",item=item.name,reconfirmed=True)
+            fit = self.carried_fit
+            if fit is None:
+                return None
+            # Track the entire item, not just the TCP. The observed source plane
+            # bounds the carried height even when the base is hidden at lift.
+            floor = cloud[(abs(cloud[:, 2]) < .05) & np.isfinite(cloud).all(axis=1), 2]
+            if len(floor) < 100:
+                return None
+            support_z = (np.bincount(np.rint(floor * 1000 + 50).astype(int)).argmax() - 50) / 1000
+            height = item.top[2] - support_z
+            if not np.isfinite(height) or height <= 0:
+                return None
+            payload = np.r_[package_footprint_half_extents(item), height]
+            offset = item.top - grasp
+            if fit.offset is not None:
+                offset = offset + fit.offset
+            # A rim conflict can be resolved by opening slightly higher. Keep
+            # the same footprint and check reach, the loaded leg and the exit.
+            for rise in (0., .008, .016, .024, .032, .040):
+                delta = correction + np.array([0., 0., rise])
+                # Raising the release need not raise the whole horizontal leg.
+                # Recheck the full sweep, IK and budget for either trajectory.
+                for transit in ([delta, correction] if rise else [delta]):
+                    points = [above + transit, aim + delta, above + transit]
+                    sweep = transfer_sweep(cloud, bot.p, points[0], points[1], rotation,
+                                           self.capability.tool_envelope_m, payload=payload,
+                                           offset=offset, error_m=fit.error_m, round_load=item.kind == "can")
+                    route, rejection = transfer_route(
+                        Route.start(bot, capability=self.capability), points, rotation,
+                        sweep=sweep, remaining=bot.limit-bot.steps, overhead=30,
+                    )
+                    clear = rejection not in ("sweep", "invalid")
+                    cost = None if route is None else route.ticks + 30
+                    feasible = rejection is None
+                    bot.event("loaded_bin_route", item=item.name, measured_offset=fit.offset,
+                              applied_correction=delta if feasible else None, offset_error_m=fit.error_m,
+                              source=fit.camera, visible_sweep=sweep, height_m=height, rise_m=rise,
+                              half_extent=package_footprint_half_extents(item), points=points,
+                              tool=self.capability.tool_envelope_m, feasible=feasible, cost=cost,
+                              remaining=bot.limit-bot.steps, transit_rise_m=float(transit[2]-correction[2]),
+                              rejection=rejection)
+                    if feasible:
+                        return delta if transit is delta else groceries.CarryCorrection(transit, delta)
+                    if not clear or (aim+delta)[2] >= (above+correction)[2]:
+                        break
+                if sweep is None or not any(leg.get("load") or leg["fingers"] for leg in sweep):
+                    break
+            return None
+        if not groceries._transport(
+            bot,
+            part,
+            destination,
+            choice.landing,
+            cloud,
+            grasp_plan=choice.grasp,
+            on_lift=lift_cb,
+        ):
+            raise SolverBlocked(
+                f"package transfer interrupted for {part.name}",
+                category="motion_stalled",
+                alternatives=("avoid_side", "approach", "rescan"),
+                evidence={"item": part.name, "kind": part.kind},
+            )
+        overhead = bot.observe("robot0_eye_in_hand")
+        overhead_step = bot.steps
+        overhead_bin = rim_at_capture(overhead, basket)
+        self.release_unknown = next(g.key for g in goals if g.subject.role == part.name)
+        try:
+            self.refresh("release and withdraw", clear=True)
+        except SolverBlocked as exc:
+            if exc.category!="sensor_unavailable":
+                raise
+            self.refresh("stationary release recheck")
+            bot.event("release_reread",pending=self.release_unknown)
+        objects = groceries.detect(self.frame)
+        basket = objects.get(receiver)
+        if basket is None:
+            raise SolverBlocked("lost receiver rim", category="insufficient_evidence", alternatives=("rescan",))
+        self._guard_bin_neighbors(objects, "after_bin_transfer")
+        if overhead_bin is not None and np.linalg.norm(overhead_bin.top - basket.top) > .010:
+            overhead_bin = None
+        bot.event("bin_anchor", camera="robot0_eye_in_hand", observed_at=overhead_step,
+                  rim=None if overhead_bin is None else overhead_bin.top,
+                  current=basket.top, current_step=self.frame_step)
+        self.measure(receiver, "rim", basket.top, 0.006)
+        half_ext = package_footprint_half_extents(part)
+        self.occupied_shapes[part.name] = (choice.offset, half_ext, part.kind)
+        self.occupied[part.name] = (choice.offset, float(np.min(half_ext)))
+
+        # Verify newly placed and previously placed items in bin from REAL RGB-D observations.
+        # NEVER fabricate `measured = expected` when perception fails!
+        witnesses = []
+        for g in self.goal.goals:
+            if g.verb != "place" or g.target is None or g.target.role != receiver:
+                continue
+            name = g.subject.role
+            if name not in self.occupied_shapes:
+                continue
+            expected, ext, kind = self.occupied_shapes[name]
+            camera = "robot0_eye_in_hand"
+            obs_tick = overhead_step
+            def locate(frame, anchor):
+                if anchor is None:
+                    return None
+                if kind == "box":
+                    return box_in_bin(frame, anchor, expected, ext, self.box_signatures.get(name))
+                return bin_presence_offset(frame, anchor, expected, ext, kind)
+
+            anchor = overhead_bin
+            xy = locate(overhead, anchor)
+            if xy is None:
+                camera = "agentview"
+                obs_tick = self.frame_step
+                anchor = basket
+                xy = locate(self.frame, anchor)
+            if xy is None:
+                # One bounded local re-observation before declaring unknown/failed
+                bot.hold(4)
+                self.refresh("bin postcheck rescan")
+                objects = groceries.detect(self.frame)
+                anchor = objects.get(receiver)
+                camera = "agentview"
+                obs_tick = self.frame_step
+                xy = locate(self.frame, anchor)
+
+            outside = (
+                name in objects and np.linalg.norm(objects[name].top[:2] - basket.top[:2]) > 0.12
+            )
+            released = getattr(bot, "width", 1.0) > 0.55
+            frame_pts = self.frame.xyz.reshape(-1, 3)
+            frame_valid = int(np.count_nonzero(np.linalg.norm(frame_pts, axis=1) > 1e-4))
+            if not released:
+                verdict, diag = False, "not_released"
+            elif outside:
+                verdict, diag = False, "outside_bin"
+            elif frame_valid < 200:
+                verdict, diag = None, "occluded"
+            elif anchor is None:
+                verdict, diag = None, "receiver_unknown"
+            elif xy is not None and not separate_observations(anchor.top[:2] + xy, ext, witnesses):
+                verdict, diag = None, "ambiguous_occupancy"
+            elif xy is None:
+                # Distinguish empty bin vs occluded view from interior depth occupancy
+                rel = frame_pts - basket.top
+                in_bin = np.all(abs(rel[:, :2]) < basket.span / 2 - 0.015, axis=1)
+                floor_seen = int(np.count_nonzero(in_bin & (rel[:, 2] > -0.15) & (rel[:, 2] < -0.075)))
+                verdict = False if floor_seen >= 80 else None
+                diag = "empty_bin" if verdict is False else "occluded"
+            else:
+                verdict, diag = True, "confirmed"
+
+            self.verify_goal(
+                g,
+                verdict,
+                diagnosis=diag,
+                evidence_source=camera,
+                observed_at=obs_tick,
+                expected=expected,
+                measured=xy,
+                camera=camera,
+                kind=kind,
+                released=released,
+                outside=outside,
+            )
+            witnesses.append((anchor.top[:2] + xy, ext))
+            self.occupied_shapes[name] = (xy, ext, kind)
+            self.occupied[name] = (xy, float(np.min(ext)))
+            self.measure(
+                name,
+                "lid_xy" if kind == "can" else "top_xy",
+                anchor.top[:2] + xy,
+                0.025,
+                camera,
+                observed_at=obs_tick,
+            )
+
+        self.release_unknown = None
+
+    def _execute_surface_or_cavity_package(
+        self, goal: GoalSpec, target_parts: tuple[str, ...], *, grasp_method: str = "top"
+    ) -> None:
+        bot = self.bot
+        item_name = goal.subject.role
+        target_role = goal.target.role
+        objects = self._detect_packages_with_retry([item_name])
+        part = objects[item_name]
+        self.measure(item_name, part.kind, part.top, 0.006)
+
+        if "bowl_cavity" in target_parts and target_role == "bowl":
+            bowl_centers = vision.find_bowls(self.frame)
+            if len(bowl_centers) != 1:
+                raise SolverBlocked(
+                    "ambiguous or missing bowl receiver",
+                    category="insufficient_evidence",
+                    alternatives=("rescan",),
+                    evidence={"bowls": len(bowl_centers)},
+                )
+            target_xyz = bowl_centers[0]
+            landing = 0.018
+            part_label = "bowl_cavity"
+        elif target_role in ("plate", "left_plate", "right_plate", "cabinet_top", "stove"):
+            target_xyz, _ = self._resolve_flat_receiver(goal.target)
+            inset = {"can": 0.024, "box": 0.011, "carton": 0.027, "bottle": 0.021}[part.kind]
+            table_z = float(Scene(self.frame).table)
+            item_height = max(0.020, float(part.top[2] - table_z))
+            landing = item_height - inset + 0.010
+            part_label = "flat_surface"
+        else:
+            raise SolverBlocked(
+                f"unhandled receiver geometry for {target_role}",
+                category="capability_missing",
+            )
+
+        self.measure(goal.target.label, part_label, target_xyz, 0.010)
+        cloud = groceries._obstacle_cloud(self.frame, bot.p, objects)
+        avoid = self.goal.avoid_sides.get(item_name, ())
+        top_grasp = constrained_package_grasp(part, cloud, avoid_sides=avoid, approach="top_only")
+        tilted_grasp = constrained_package_grasp(part, cloud, avoid_sides=avoid, approach="tilted")
+        top_risk = int(top_grasp[2]) if top_grasp is not None else 999
+        tilted_risk = int(tilted_grasp[2]) if tilted_grasp is not None else 999
+
+        grasp_candidates: list[tuple[np.ndarray, np.ndarray, int]] = []
+        flip_z = np.diag([-1.0, -1.0, 1.0])
+        if grasp_method == "tilted":
+            bot.event(
+                "package_preflight",
+                item=item_name,
+                target=target_role,
+                method="package_tilted_transfer",
+                top_risk=top_risk,
+                tilted_risk=tilted_risk,
+                feasible=tilted_grasp is not None,
+            )
+            if tilted_grasp is None:
+                raise SolverBlocked(
+                    f"no feasible tilted end-grasp for {item_name}",
+                    category="geometric_conflict",
+                    alternatives=("avoid_side",),
+                    evidence={"item": item_name, "target": target_role},
+                )
+            grasp_candidates.append(tilted_grasp)
+            grasp_candidates.append((tilted_grasp[0], tilted_grasp[1] @ flip_z, tilted_grasp[2]))
+        else:
+            top_blocked = (
+                top_risk >= 15
+                and tilted_grasp is not None
+                and tilted_risk < top_risk
+                and self.goal.approaches.get(item_name) != "top"
+            )
+            bot.event(
+                "package_preflight",
+                item=item_name,
+                target=target_role,
+                method="package_transfer",
+                top_risk=top_risk,
+                tilted_risk=tilted_risk,
+                feasible=not top_blocked,
+            )
+            if top_blocked:
+                raise SolverBlocked(
+                    f"vertical top-down corridor obstructed for {item_name} (top_risk={top_risk}, tilted_risk={tilted_risk})",
+                    category="geometric_conflict",
+                    alternatives=("approach", "avoid_side"),
+                    evidence={"item": item_name, "top_risk": top_risk, "tilted_risk": tilted_risk},
+                )
+            if top_grasp is not None:
+                grasp_candidates.append(top_grasp)
+                grasp_candidates.append((top_grasp[0], top_grasp[1] @ flip_z, top_grasp[2]))
+            inset = {"can": 0.024, "box": 0.011, "carton": 0.027, "bottle": 0.021}[part.kind]
+            upright_grip = part.top - np.array([0.0, 0.0, inset])
+            if part.kind == "box":
+                narrow_yaws = (
+                    (np.pi / 2, -np.pi / 2)
+                    if float(part.span[0]) >= float(part.span[1])
+                    else (0.0, np.pi)
+                )
+            else:
+                narrow_yaws = (np.pi / 2, -np.pi / 2, 0.0, np.pi)
+            for yaw_cand in narrow_yaws:
+                grasp_candidates.append((upright_grip, down(yaw_cand), 0))
+
+        def _target_hand_risk(aim_xyz: np.ndarray, place_R: np.ndarray) -> int:
+            """Count obstacle RGB-D points swept by the 21 cm parallel-jaw housing descending to aim."""
+            rel = cloud - aim_xyz
+            # Local frame: hand Y axis is jaw opening direction (wide housing: ±11.2 cm),
+            # hand X axis is narrow palm thickness (±4.2 cm), hand Z points down (-Z is above TCP).
+            local = rel @ place_R
+            above_pad = (local[:, 2] < -0.024) & (local[:, 2] > -0.220)
+            outside_target = np.linalg.norm(rel[:, :2], axis=1) > 0.045
+            housing = (abs(local[:, 1]) < 0.115) & (abs(local[:, 0]) < 0.046)
+            return int(np.count_nonzero(above_pad & outside_target & housing))
+
+        lift_clearance = {"box": 0.069, "can": 0.112, "bottle": 0.185, "carton": 0.185}[part.kind]
+        z = max(target_xyz[2] + lift_clearance, 0.218, part.top[2] + 0.078)
+
+        is_locked = self.landing_mode.startswith("lock_")
+        base_land_mode = self.landing_mode[5:] if is_locked else self.landing_mode
+        if is_locked:
+            # Pure landing attribution: lock the first pick+lift reachable grasp BEFORE
+            # inspecting any landing orientation, keeping pre-grasp/grasp/lift byte-identical.
+            locked_candidates: list[tuple[np.ndarray, np.ndarray, int]] = []
+            for cand_grasp in grasp_candidates:
+                grip, R, _ = cand_grasp
+                pick_route = Route.start(bot, capability=self.capability).extend(
+                    [np.r_[grip[:2], z], grip, np.r_[grip[:2], z]], R
+                )
+                if pick_route is not None and pick_route.ticks + 80 <= bot.limit - bot.steps:
+                    locked_candidates.append(cand_grasp)
+                    break
+            search_grasps = locked_candidates
+        else:
+            search_grasps = grasp_candidates
+
+        # A broad face that nearly spans the rim can lock on the taper.
+        # Turn an end pinch upright and seat the narrow end on the visible floor.
+        upright = False
+        if target_role == "bowl" and part.kind == "box" and self.landing_mode == "cond":
+            radius = vision.rims(self.frame)[0].radius
+            # A tapered bowl's mouth bounds entry, but the visible flat base
+            # determines whether the entire lower face can rest without wedging.
+            dist = np.linalg.norm(self.frame.xyz[:, :, :2] - target_xyz[:2], axis=2)
+            floor = self.frame.xyz[dist < .022, 2]
+            if len(floor) < 40 or np.ptp(np.quantile(floor, [.1, .9])) > .006:
+                raise SolverBlocked("bowl floor not resolved", category="insufficient_evidence")
+            floor_z = float(np.median(floor))
+            level = (dist < radius) & (abs(self.frame.xyz[:, :, 2] - floor_z) < .003)
+            base_radius = float(np.quantile(dist[level], .95))
+            half_diagonal = float(np.linalg.norm(part.span) / 2)
+            margin = radius - half_diagonal
+            upright = margin < .008 or base_radius - half_diagonal < .003
+            bot.event(
+                "bowl_fit", span=part.span, radius=radius, flat_margin=margin,
+                floor_radius=base_radius, floor_margin=base_radius-half_diagonal, upright=upright
+            )
+        chosen_grasp = None
+        chosen_place_R = None
+        chosen_route = None
+        chosen_total_risk = 10**9
+        chosen_base_risk = 0
+        chosen_t_risk = 0
+
+        def _rot_z(angle: float) -> np.ndarray:
+            c, s = float(np.cos(angle)), float(np.sin(angle))
+            return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+
+        for cand_grasp in search_grasps:
+            grip, R, src_risk = cand_grasp
+            is_tilted_grasp = abs(float(R[2, 2])) < 0.98
+            base_aim = np.r_[target_xyz[:2] + grip[:2] - part.top[:2], target_xyz[2] + landing]
+            base_risk = _target_hand_risk(base_aim, R)
+            if upright:
+                dx = grip[0] - part.top[0]
+                basis = jaw_basis(R)
+                if abs(dx) < 0.014 or basis is None:
+                    continue
+                landing = floor_z - target_xyz[2] + part.span[0] / 2 + abs(dx) + 0.005
+                rotations = [
+                    _rot_z(yaw) @ turn("y", -np.copysign(90.0, dx)) @ basis.T @ R
+                    for yaw in (0.0, np.pi, np.pi / 2, -np.pi / 2)
+                ]
+                place_options = [
+                    (
+                        rot,
+                        rot,
+                        _target_hand_risk(np.r_[target_xyz[:2], target_xyz[2] + landing], rot),
+                    )
+                    for rot in rotations
+                ]
+            elif base_land_mode == "source":
+                place_options: list[tuple[np.ndarray | None, np.ndarray, int]] = [
+                    (None, R, base_risk)
+                ]
+            elif base_land_mode == "fixed90":
+                r_fix = (_rot_z(np.pi / 2) @ R) if is_tilted_grasp else down(0.0)
+                rel_rot = r_fix @ R.T
+                off = rel_rot @ np.r_[grip[:2] - part.top[:2], 0.0]
+                fix_aim = np.r_[target_xyz[:2] + off[:2], target_xyz[2] + landing]
+                place_options = [(r_fix, r_fix, _target_hand_risk(fix_aim, r_fix))]
+            else:
+                place_options = [(None, R, base_risk)]
+                if is_tilted_grasp:
+                    # Pure world-Z yaw rotations preserve level box alignment on the target surface
+                    alt_rots = [_rot_z(dyaw) @ R for dyaw in (np.pi, np.pi / 2, -np.pi / 2)]
+                else:
+                    alt_rots = [down(yaw_opt) for yaw_opt in (0.0, np.pi, np.pi / 2, -np.pi / 2)]
+                for r_alt in alt_rots:
+                    rel_rot = r_alt @ R.T
+                    off = rel_rot @ np.r_[grip[:2] - part.top[:2], 0.0]
+                    alt_aim = np.r_[target_xyz[:2] + off[:2], target_xyz[2] + landing]
+                    place_options.append((r_alt, r_alt, _target_hand_risk(alt_aim, r_alt)))
+                place_options.sort(key=lambda item: (item[2], 0 if item[0] is None else 1))
+            for place_R_opt, eff_R, t_risk in place_options:
+                if place_R_opt is None:
+                    aim = base_aim
+                else:
+                    rel_rot = eff_R @ R.T
+                    pick_offset = np.r_[grip[:2] - part.top[:2], 0.0]
+                    off = rel_rot @ (basis @ pick_offset if upright else pick_offset)
+                    aim = np.r_[target_xyz[:2] + off[:2], target_xyz[2] + landing]
+                route = Route.start(bot, capability=self.capability).extend(
+                    [np.r_[grip[:2], z], grip, np.r_[grip[:2], z]],
+                    R,
+                )
+                if route is not None:
+                    approach = np.r_[aim[:2], z]
+                    if upright:
+                        route = route.extend([approach], eff_R)
+                        if route is None:
+                            continue
+                        route, hits = route.descend(aim, cloud)
+                        bot.event("forearm_clearance", hits=hits, aim=aim, rotation=eff_R,
+                                  feasible=route is not None, phase="prediction")
+                        if route is None:
+                            continue
+                        route = route.extend([approach], eff_R)
+                    else:
+                        route = route.extend([approach, aim, approach], eff_R)
+                if route is not None and route.ticks + 50 <= bot.limit - bot.steps:
+                    total_risk = int(src_risk) + int(t_risk)
+                    if total_risk < chosen_total_risk:
+                        chosen_grasp = cand_grasp
+                        chosen_landing = landing
+                        chosen_place_R = place_R_opt
+                        chosen_route = route
+                        chosen_total_risk = total_risk
+                        chosen_base_risk = base_risk
+                        chosen_t_risk = t_risk
+                    if total_risk == 0 or is_locked:
+                        break
+            if chosen_grasp is not None and (chosen_total_risk == 0 or is_locked):
+                break
+        if chosen_grasp is None or chosen_route is None:
+            raise SolverBlocked(
+                f"surface placement unreachable for {item_name}->{target_role}",
+                category="geometric_conflict",
+                alternatives=("avoid_side", "approach"),
+            )
+        bot.event(
+            "landing_decision",
+            mode=self.landing_mode,
+            grasp_locked=is_locked,
+            method="package_tilted_transfer" if grasp_method == "tilted" else "package_transfer",
+            item=item_name,
+            target=target_role,
+            grasp_xy=[round(float(v), 4) for v in chosen_grasp[0][:2]],
+            base_risk=chosen_base_risk,
+            chosen_risk=chosen_t_risk,
+            triggered=bool(chosen_place_R is not None),
+        )
+        grasp_plan = chosen_grasp
+        landing = chosen_landing
+
+        before_frame = self.frame
+        source_xy = part.top[:2].copy()
+        before_pts = self.frame.xyz.reshape(-1, 3)
+        if target_role == "bowl":
+            before_target_pts = int(
+                np.count_nonzero(
+                    (np.linalg.norm(before_pts[:, :2] - target_xyz[:2], axis=1) < 0.048)
+                    & (before_pts[:, 2] > target_xyz[2] - 0.025)
+                    & (before_pts[:, 2] < target_xyz[2] + 0.14)
+                )
+            )
+        else:
+            before_target_pts = int(
+                np.count_nonzero(
+                    (np.linalg.norm(before_pts[:, :2] - target_xyz[:2], axis=1) < 0.065)
+                    & (before_pts[:, 2] > target_xyz[2] + 0.014)
+                    & (before_pts[:, 2] < target_xyz[2] + 0.18)
+                )
+            )
+        self.invalidate_role(item_name, reason="surface_package_transfer")
+
+        def check_lift(item, grasp, aim, above, rotation):
+            correction = self._check_package_load(item, grasp, aim, above, rotation)
+            if correction is None:
+                return None
+            # Transport the measured offset with the gripper. After turning
+            # a box upright the former horizontal error can change its height.
+            correction = rotation @ grasp_plan[1].T @ correction
+            high, low = above + correction, aim + correction
+            route = Route.start(bot, capability=self.capability).extend([high], rotation)
+            if route is not None and upright:
+                route, hits = route.descend(low, cloud)
+                bot.event("forearm_clearance", hits=hits, aim=low, rotation=rotation,
+                          feasible=route is not None, phase="measured_lift")
+            elif route is not None:
+                route = route.extend([low], rotation)
+            if route is not None:
+                route = route.extend([high], rotation)
+            cost = route.ticks + 30 if route is not None else None
+            feasible = cost is not None and cost <= bot.limit - bot.steps
+            bot.event("loaded_surface_route", item=item.name, target=target_role,
+                      measured_offset=self.carried_fit.offset, offset_error_m=self.carried_fit.error_m,
+                      source=self.carried_fit.camera, applied_correction=correction if feasible else None,
+                      points=[high, low, high], feasible=feasible, cost=cost,
+                      remaining=bot.limit - bot.steps)
+            return correction if feasible else None
+
+        if not groceries._transport(
+            bot,
+            part,
+            target_xyz,
+            landing,
+            cloud,
+            grasp_plan=grasp_plan,
+            place_orientation=chosen_place_R,
+            on_lift=check_lift,
+        ):
+            raise SolverBlocked(
+                f"transfer interrupted for {item_name}->{target_role}",
+                category="motion_stalled",
+                alternatives=("avoid_side", "rescan"),
+            )
+        # The released object and source can often be inspected from the
+        # withdrawal pose. Returning across a protected object's sightline
+        # first can destroy usable evidence and add an unnecessary sweep.
+        self.refresh("surface package release", clear=not self.protected_baselines)
+        # Honest postcondition verification: valid frame, open gripper, vacated source,
+        # specified object at target (rejecting unrelated pre-existing/foreign occupancy)!
+        pts = self.frame.xyz.reshape(-1, 3)
+        min_valid = min(200, max(1, len(pts) // 2))
+        valid_frame = int(np.count_nonzero(np.linalg.norm(pts, axis=1) > 1e-4))
+        if valid_frame < min_valid and hasattr(bot, "hold"):
+            bot.hold(4)
+            self.refresh("surface package rescan")
+            pts = self.frame.xyz.reshape(-1, 3)
+            valid_frame = int(np.count_nonzero(np.linalg.norm(pts, axis=1) > 1e-4))
+        if valid_frame < min_valid:
+            self.verify_goal(goal, None, diagnosis="occluded", target_xy=target_xyz[:2].tolist())
+            return
+        released = getattr(bot, "width", 1.0) > 0.55
+        after = groceries.detect(self.frame)
+        still_at_source = (
+            item_name in after and np.linalg.norm(after[item_name].top[:2] - source_xy) < 0.055
+        )
+        item_at_target = (
+            item_name in after and np.linalg.norm(after[item_name].top[:2] - target_xyz[:2]) < 0.085
+        )
+        item_elsewhere = (
+            item_name in after and not item_at_target and not still_at_source
+        )
+        foreign_at_target = any(
+            other != item_name and np.linalg.norm(det.top[:2] - target_xyz[:2]) < 0.065
+            for other, det in after.items()
+        )
+        near_target = (
+            (np.linalg.norm(pts[:, :2] - target_xyz[:2], axis=1) < 0.065)
+            & (pts[:, 2] > target_xyz[2] - 0.025)
+            & (pts[:, 2] < target_xyz[2] + 0.18)
+        )
+        if target_role == "bowl":
+            elev_target = (
+                (np.linalg.norm(pts[:, :2] - target_xyz[:2], axis=1) < 0.048)
+                & (pts[:, 2] > target_xyz[2] - 0.025)
+                & (pts[:, 2] < target_xyz[2] + 0.14)
+            )
+        else:
+            elev_target = (
+                (np.linalg.norm(pts[:, :2] - target_xyz[:2], axis=1) < 0.065)
+                & (pts[:, 2] > target_xyz[2] + 0.014)
+                & (pts[:, 2] < target_xyz[2] + 0.18)
+            )
+        near_count = int(near_target.sum())
+        new_elev_count = int(elev_target.sum()) - before_target_pts
+
+        if not released:
+            verdict, diag = False, "not_released"
+        elif still_at_source:
+            verdict, diag = False, "still_at_source"
+        elif foreign_at_target and not item_at_target:
+            verdict, diag = False, "unrelated_object_at_target"
+        elif item_elsewhere:
+            verdict, diag = False, "wrong_support"
+        elif upright:
+            thickness=part.top[2]-Scene(before_frame).table
+            matched=_upright_box_end(before_frame,self.frame,part,target_xyz,floor_z,thickness)
+            verdict,diag=(True,"matched_upright_box_end") if matched else (None,"unresolved_box_end")
+        elif item_at_target:
+            verdict, diag = True, "confirmed_object"
+        elif near_count >= 30 and new_elev_count >= 25:
+            if _matching_box_top(before_frame, self.frame, part, target_xyz):
+                verdict, diag = True, "matched_box_top"
+            else:
+                verdict, diag = None, "unidentified_new_occupancy"
+        else:
+            verdict, diag = False, "unrelated_cloud_or_missing_target"
+
+        self.verify_goal(
+            goal,
+            verdict,
+            diagnosis=diag,
+            still_at_source=still_at_source,
+            item_at_target=item_at_target,
+            foreign_at_target=foreign_at_target,
+            target_points=near_count,
+            new_elevated_points=new_elev_count,
+            released=released,
+        )
+
+    def _execute_adjacent_package(self, goal: GoalSpec) -> None:
+        bot = self.bot
+        scene = Scene(self.frame)
+        assert goal.target is not None
+        ref_role = goal.target.role
+        ref_label = goal.target.label
+        ref_xyz, ref_radius = self._resolve_flat_receiver(goal.target, scene=scene)
+        self.measure(ref_label, "adjacent_surface", ref_xyz, 0.01)
+        if goal.subject.role == "chocolate_pudding":
+            lid = scene.pudding()
+            start = lid - [0.0, 0.0, 0.013]
+        else:
+            objs = self._detect_packages_with_retry([goal.subject.role])
+            part = objs[goal.subject.role]
+            inset = {"can": 0.024, "box": 0.011, "carton": 0.027, "bottle": 0.021}[part.kind]
+            lid = part.top
+            start = lid - [0.0, 0.0, inset]
+        source_xy = lid[:2].copy()
+        self.measure(goal.subject.role, "lid", lid, 0.008)
+        sign = 1.0 if goal.relation == "right_of" else -1.0
+        lateral_offset = (
+            0.137 if ref_role in ("plate", "left_plate", "right_plate") else max(0.137, ref_radius + 0.068)
+        )
+        end = start.copy()
+        end[:2] = ref_xyz[:2] + [-0.009, sign * lateral_offset]
+        # Preserve exact classic centered-plate clearance while never inverting relation sign on shifted refs
+        if ref_role == "plate" and not goal.target.qualifiers and abs(float(ref_xyz[1])) < 0.05:
+            if sign > 0:
+                end[1] = min(end[1], 0.134)
+            else:
+                end[1] = max(end[1], -0.134)
+        elif abs(float(end[1])) > 0.36 or sign * (float(end[1]) - float(ref_xyz[1])) < 0.08:
+            raise SolverBlocked(
+                f"adjacent target out of tabletop bounds for {goal.subject.role} {goal.relation} {ref_label}",
+                category="geometric_conflict",
+                alternatives=("approach", "prefer_order"),
+                evidence={"ref_xy": ref_xyz[:2].tolist(), "end_xy": end[:2].tolist()},
+            )
+        end[2] += 0.004
+
+        R = down(OPEN_Y)
+        high = max(0.202, float(end[2] + 0.090))
+        route = Route.start(bot, capability=self.capability).extend(
+            [
+                np.r_[start[:2], start[2] + 0.174],
+                start,
+                np.r_[start[:2], high],
+                np.r_[end[:2], high],
+                end + [0, 0, 0.036],
+                end,
+                np.r_[end[:2], high],
+            ],
+            R,
+        )
+        if route is None:
+            raise SolverBlocked(
+                "adjacent transfer unreachable",
+                category="geometric_conflict",
+                alternatives=("approach", "prefer_order"),
+            )
+        before_pts = scene.xyz.reshape(-1, 3)
+        before_near_end = int(
+            np.count_nonzero(
+                (np.linalg.norm(before_pts[:, :2] - end[:2], axis=1) < 0.060)
+                & (before_pts[:, 2] > scene.table + 0.015)
+                & (before_pts[:, 2] < scene.table + 0.090)
+            )
+        )
+        self.invalidate_role(goal.subject.role, reason="adjacent_package_transfer")
+        kitchen_transfer(bot, start, end, R, high, approach=0.174)
+        self.refresh("adjacent placement release")
+        pts_raw = self.frame.xyz.reshape(-1, 3)
+        min_valid = min(200, max(1, len(pts_raw) // 2))
+        valid_frame = int(np.count_nonzero(np.linalg.norm(pts_raw, axis=1) > 1e-4))
+        if valid_frame < min_valid and hasattr(bot, "hold"):
+            bot.hold(4)
+            self.refresh("adjacent postcheck rescan")
+            pts_raw = self.frame.xyz.reshape(-1, 3)
+            valid_frame = int(np.count_nonzero(np.linalg.norm(pts_raw, axis=1) > 1e-4))
+        if valid_frame < min_valid:
+            self.verify_goal(goal, None, diagnosis="occluded", ref_role=ref_label, target=end)
+            return
+
+        after_scene = Scene(self.frame)
+        released = getattr(bot, "width", 1.0) > 0.55
+        # Re-verify reference landmark and relation direction after placement
+        try:
+            ref_after_xyz, _ = self._resolve_flat_receiver(goal.target, scene=after_scene)
+        except SolverBlocked:
+            ref_after_xyz = None
+        if ref_after_xyz is None:
+            self.verify_goal(
+                goal,
+                None,
+                diagnosis="reference_unobserved",
+                ref_role=ref_label,
+                target=end,
+            )
+            return
+
+        # Re-verify specified subject vacated source AND occupies the requested side of ref!
+        item_name = goal.subject.role
+        still_at_source = False
+        item_at_target = False
+        foreign_at_target = False
+        measured_item_xy: np.ndarray | None = None
+        if item_name == "chocolate_pudding":
+            try:
+                after_pud = after_scene.pudding()
+                if np.linalg.norm(after_pud[:2] - source_xy) < 0.055:
+                    still_at_source = True
+                if np.linalg.norm(after_pud[:2] - end[:2]) < 0.075:
+                    item_at_target = True
+                    measured_item_xy = after_pud[:2]
+            except Exception:
+                pass
+        else:
+            try:
+                after_pkgs = groceries.detect(self.frame)
+            except Exception:
+                after_pkgs = {}
+            if item_name in after_pkgs:
+                det_xy = after_pkgs[item_name].top[:2]
+                if np.linalg.norm(det_xy - source_xy) < 0.055:
+                    still_at_source = True
+                if np.linalg.norm(det_xy - end[:2]) < 0.080:
+                    item_at_target = True
+                    measured_item_xy = det_xy
+            foreign_at_target = any(
+                other != item_name and np.linalg.norm(det.top[:2] - end[:2]) < 0.065
+                for other, det in after_pkgs.items()
+            )
+
+        pts = after_scene.xyz.reshape(-1, 3)
+        near_end = (
+            (np.linalg.norm(pts[:, :2] - end[:2], axis=1) < 0.060)
+            & (pts[:, 2] > after_scene.table + 0.015)
+            & (pts[:, 2] < after_scene.table + 0.090)
+        )
+        near_count = int(near_end.sum())
+        new_count = near_count - before_near_end
+        check_y = float(measured_item_xy[1]) if measured_item_xy is not None else float(end[1])
+        side_ok = bool(sign * (check_y - float(ref_after_xyz[1])) >= 0.06)
+
+        if not released:
+            verdict, diag = False, "not_released"
+        elif still_at_source:
+            verdict, diag = False, "still_at_source"
+        elif foreign_at_target and not item_at_target:
+            verdict, diag = False, "unrelated_object_at_target"
+        elif not side_ok:
+            verdict, diag = False, "wrong_relative_side"
+        elif item_at_target:
+            verdict, diag = True, "confirmed_object"
+        elif near_count >= 30 and new_count >= 25:
+            verdict, diag = None, "unidentified_new_occupancy"
+        else:
+            verdict, diag = False, "unrelated_cloud_or_missing_target"
+
+        self.verify_goal(
+            goal,
+            verdict,
+            diagnosis=diag,
+            ref_role=ref_label,
+            ref_xy=ref_after_xyz[:2],
+            target=end,
+            still_at_source=still_at_source,
+            item_at_target=item_at_target,
+            foreign_at_target=foreign_at_target,
+            points=near_count,
+            new_points=new_count,
+            released=released,
+        )
+
+    def _rim_accept_with_constraints(self, rim, suffix, reserve, avoid_sides, grasp_side, sweep_for):
+        bot = self.bot
+        cap = self.capability
+
+        def accept(plan):
+            radial = plan.grip[:2] - rim.center[:2]
+            norm = float(np.linalg.norm(radial))
+            if norm > 1e-6:
+                unit = radial / norm
+                # Keep the approach on the far side of the rim when a nearby
+                # protected bottle would sit behind the descending palm.
+                bottle = self.protected_baselines.get("wine_bottle")
+                if bottle is not None:
+                    away = rim.center[:2] - bottle[:2]
+                    if np.linalg.norm(away) < .24 and unit @ away < .010:
+                        bot.event("rejected_grasp", reason="protected_bottle_corridor", grip=plan.grip)
+                        return False
+                for blocked_side in avoid_sides:
+                    vec = _SIDE_VECTORS.get(blocked_side)
+                    if vec is not None and float(unit @ vec) > 0.55:
+                        bot.event("rejected_grasp", reason=f"avoid_side:{blocked_side}", grip=plan.grip)
+                        return False
+                if grasp_side in _SIDE_VECTORS:
+                    vec = _SIDE_VECTORS[grasp_side]
+                    if float(unit @ vec) < 0.55:
+                        return False
+
+            sweep = sweep_for(rim, plan, plan.approach, np.zeros(3))
+            path, rejection = transfer_route(
+                Route.start(bot, capability=cap),
+                [plan.approach, plan.grip, plan.approach, plan.transit, *plan.descent, plan.transit],
+                plan.R, sweep=sweep, remaining=bot.limit-bot.steps, overhead=40+reserve, suffix=suffix,
+            )
+            feasible = rejection is None
+            bot.event(
+                "rim_preflight",
+                sweep=sweep, rejection=rejection,
+                grip=plan.grip,
+                exit=plan.transit,
+                reserve=reserve,
+                closure=bool(suffix),
+                feasible=feasible,
+                ticks=path.ticks if path is not None else None,
+            )
+            return feasible
+
+        return accept
+
+    def _rim_transfer_v5(
+        self, rim, target, *, facing=0, offset=0.0, suffix=(), reserve=0, avoid_sides=(), grasp_side=None, plate=None
+    ):
+        bot = self.bot
+        cloud = groceries._obstacle_cloud(self.frame, bot.p, {})
+
+        def sweep_for(item, plan, start, shift):
+            # The insertion corridor and contact at the seat have their own
+            # geometry. Here only the free horizontal leg must clear obstacles.
+            return transfer_sweep(
+                cloud, start, plan.transit, plan.release, plan.R, self.capability.tool_envelope_m,
+                payload=np.array([item.radius, item.radius, .051]),
+                offset=item.center - plan.grip + shift, error_m=.003, transit_only=True,
+            )
+
+        accept = self._rim_accept_with_constraints(rim, suffix, reserve, avoid_sides, grasp_side, sweep_for)
+
+        sources = [k for k in self.protected_baselines if k in DRAWER_ROLES]
+        transit_floor = 0.0
+        for source in sources:
+            handle = self.protected_baselines[source]
+            if handle is None:
+                raise SolverBlocked("missing source drawer reference", category="insufficient_evidence")
+            # Bound a tilted bowl by the diagonal from the rim to its opposite
+            # bottom. Include the pull-to-lip offset and tracking margin.
+            height = float(handle[2] + .036 + np.hypot(2 * rim.radius, .051) + .008)
+            transit_floor = max(transit_floor, height)
+            bot.event("source_clearance", source=source, min_tcp_z=height)
+
+        def crossed():
+            self.refresh("inspect source drawer after transit")
+            self._check_explicit_protections(stage="source_exit")
+
+        def lifted(item, plan):
+            if sources and bot.p[2] < transit_floor - .004:
+                raise SolverBlocked("insufficient measured lift for source", category="geometric_conflict")
+            measured = None
+            expected = bot.p + item.center - plan.grip
+            for camera in ("agentview", "robot0_eye_in_hand"):
+                frame = bot.observe(camera)
+                if camera == "agentview" and self._explicit_protected_roles():
+                    self.frame, self.frame_step = frame, bot.steps
+                    self._check_explicit_protections(stage="rim_lift")
+                fits = [b for b in vision.rims(frame) if np.linalg.norm(b.center - expected) < 0.036]
+                if len(fits) == 1:
+                    shift = fits[0].center - expected
+                    measured = float(-shift[2])
+                    delta = np.zeros(3)
+                    deadband = 0.006 if plan.entry_offset else 0.002
+                    if deadband < np.linalg.norm(shift[:2]) < 0.009:
+                        delta[:2] = -shift[:2]
+                    plan = bowls.Transfer(
+                        plan.R, plan.grip, plan.release + delta, plan.high, plan.risk, plan.entry_offset
+                    )
+                    bot.event("load", item="bowl", camera=camera, shift=shift, correction=delta)
+                    break
+            else:
+                local = frame.xyz.reshape(-1, 3) - expected
+                wall = abs(np.linalg.norm(local[:, :2], axis=1) - item.radius) < 0.018
+                count = int(np.sum(wall & (local[:, 2] < -0.021) & (local[:, 2] > -0.060)))
+                bot.event("load", item="bowl", camera=camera, wall_points=count)
+                if count < 30:
+                    return None
+            if self.lesson:
+                from ..libero40.experience import RIM_SLIP_M
+
+                height, reason = self.lesson.select(
+                    measured, constrained=bool(plan.entry_offset), closing=bool(suffix)
+                )
+                release = plan.release + [0.0, 0.0, height - RIM_SLIP_M]
+                bot.event(
+                    "release_decision",
+                    version=self.lesson.version,
+                    measured_m=measured,
+                    reason=reason,
+                    chosen_m=height,
+                    target=release,
+                )
+                plan = bowls.Transfer(
+                    plan.R, plan.grip, release, plan.high, plan.risk, plan.entry_offset
+                )
+            if plan.entry_offset and facing < 0:
+                # Measured displacement affects both the payload envelope and TCP.
+                if measured is None:
+                    bot.event("loaded_rejected", reason="unmeasured rim displacement")
+                    return None
+                corrected = plan.release - np.r_[shift[:2] + delta[:2], 0.]
+                plan = replace(plan, release=corrected)
+                # Enter between the lip and the rail. The bar extends 8 mm
+                # forward of its measured centre. Keep another 1.5 mm
+                # for tracking until the rim is below it.
+                if plan.entry_offset > .0125:
+                    plan = replace(plan, staging_height=.024 + max(0., measured),
+                                   rail_setback=.0095)
+                bot.event("loaded_entry", offset=plan.entry_offset, radius=item.radius,
+                          shift=shift, staging_m=plan.staging_height,
+                          envelope=self.capability.tool_envelope_m,
+                          points=[plan.transit, *plan.descent], reserve=reserve)
+            # Wall-only fits do not locate the centre. Bound the entire
+            # tilted bowl from the pinch instead of inventing a measured shift.
+            if measured is None:
+                radius = float(np.hypot(2 * item.radius, .051))
+                sweep = transfer_sweep(
+                    cloud, bot.p, plan.transit, plan.release, plan.R, self.capability.tool_envelope_m,
+                    payload=np.array([radius, radius, 2 * radius]), offset=np.array([0., 0., radius]),
+                    error_m=.003, transit_only=True, pinch_radius_m=radius,
+                )
+            else:
+                sweep = sweep_for(item, plan, bot.p, shift)
+            route, rejection = transfer_route(
+                Route.start(bot, capability=self.capability), [plan.transit, *plan.descent, plan.transit],
+                plan.R, sweep=sweep, remaining=bot.limit-bot.steps, overhead=reserve+24, suffix=suffix,
+            )
+            bot.event("loaded_rim_route", sweep=sweep, measured=measured is not None,
+                      rejection=rejection, ticks=None if route is None else route.ticks)
+            if rejection:
+                bot.event("loaded_rejected", reason=rejection,
+                          remaining=bot.limit-bot.steps, reserve=reserve)
+                return None
+            return plan
+
+        if not bowls.transfer(
+            bot,
+            self.frame,
+            rim,
+            target,
+            facing=facing,
+            entry_offset=offset,
+            plate=plate,
+            accept=accept,
+            on_lift=lifted,
+            transit_floor=transit_floor,
+            on_transit=crossed if sources else None,
+        ):
+            raise SolverBlocked(
+                "rim transfer interrupted or no feasible grasp",
+                category="geometric_conflict",
+                alternatives=("avoid_side", "grasp_side", "approach", "rescan"),
+                evidence={"rim": [round(float(v), 3) for v in rim.center], "target": [round(float(v), 3) for v in target]},
+            )
+
+    def _rails(self, target_role: str):
+        roof = vision.cabinet(self.frame)
+        level = target_role.split("_", maxsplit=1)[0]
+        bar = vision.rail(self.frame, roof, level) if roof is not None else None
+        closed = vision.rail(self.frame, roof, "middle") if roof is not None else None
+        if level == "middle":
+            # For opening middle drawer, use top or bottom rail as closed reference
+            ref_rail = (
+                vision.rail(self.frame, roof, "top")
+                if roof is not None
+                else None
+            )
+            if ref_rail is None and roof is not None:
+                ref_rail = vision.rail(self.frame, roof, "bottom")
+            closed = ref_rail
+        if bar is None or closed is None:
+            raise SolverBlocked(
+                f"ambiguous drawer rails for {target_role}",
+                category="insufficient_evidence",
+                alternatives=("rescan",),
+            )
+        self.measure(target_role, "rail", bar, 0.008)
+        return roof, bar, closed, 1 if roof[1] < 0 else -1
+
+    def _execute_prismatic_drawer_open(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        bot = self.bot
+        target_role = goal.subject.role
+        level = target_role.split("_")[0]
+        roof, bar, closed, facing = self._rails(target_role)
+        opening = facing * (bar[1] - closed[1])
+
+        # Check if any bowl is inside the swept corridor when a bowl placement follows
+        bowls_visible = vision.rims(self.frame)
+        following_bowl = any(
+            g.verb == "place" and g.subject.role == "bowl" for g in self.goal.goals
+        )
+        rim = bowls_visible[0] if (len(bowls_visible) == 1 and following_bowl) else None
+        required = (2 * rim.radius + 0.026) if rim is not None else 0.135
+
+        if opening < required:
+            if facing != 1:
+                raise SolverBlocked("unsupported pull direction", category="geometric_conflict")
+            anchor = rim.center if rim is not None else None
+            if rim is not None:
+                self.measure("bowl", "rim", rim.center, 0.01)
+                gap = drawer_sweep(rim, roof, bar, facing) - self.goal.clearance_m
+                corridor_clear = bool(gap >= 0)
+                explicit_park = self._should_park_role("bowl", corridor_clear=corridor_clear)
+                bot.event(
+                    "access",
+                    margin_m=gap,
+                    park=bool((not corridor_clear) or explicit_park),
+                    explicit_park=explicit_park,
+                    opening=opening,
+                )
+                if not corridor_clear:
+                    if self.require_explicit_park and not explicit_park:
+                        raise SolverBlocked(
+                            "swept drawer corridor obstructed by bowl; temporary park required",
+                            category="geometric_conflict",
+                            alternatives=("park", "clearance"),
+                            evidence={
+                                "margin_m": round(float(gap), 4),
+                                "bowl_xy": [round(float(v), 3) for v in rim.center[:2]],
+                                "handle_xy": [round(float(v), 3) for v in bar[:2]],
+                            },
+                        )
+                    anchor = bowls._park(self.frame, rim, bar)
+                    if anchor is None:
+                        raise SolverBlocked(
+                            "no reachable temporary parking site",
+                            category="search_exhausted",
+                            alternatives=("clearance",),
+                        )
+                    bot.event("recovery", parent=goal.key, reason="swept corridor", temporary=anchor)
+                    self.invalidate_role("bowl", reason="drawer_corridor_park")
+                    self._rim_transfer_v5(rim, anchor, reserve=820)
+                    self.refresh("temporary placement")
+                elif explicit_park:
+                    anchor = bowls._park(self.frame, rim, bar)
+                    if anchor is not None:
+                        bot.event("directive_park", parent=goal.key, temporary=anchor)
+                        self.invalidate_role("bowl", reason="directive_drawer_park")
+                        self._rim_transfer_v5(rim, anchor, reserve=820)
+                        self.refresh("directive temporary placement")
+
+            bar = bowls._open_drawer(bot, roof, bar, level)
+            if bar is None or not bot.move(bot.p, down(np.pi / 2)):
+                raise SolverBlocked(
+                    "unconfirmed drawer pull",
+                    category="motion_stalled",
+                    alternatives=("rescan",),
+                )
+            self.refresh("drawer pulled")
+            if anchor is not None:
+                moved_rim, _ = self.bind_bowl_for_goal(
+                    next(g for g in self.goal.goals if g.subject.role == "bowl"), near=anchor
+                )
+                self.measure("bowl", "rim", moved_rim.center, 0.01)
+                self.instance_bindings[
+                    next(g for g in self.goal.goals if g.subject.role == "bowl").subject.label
+                ] = {
+                    "instance_id": f"bowl@parked_step{self.frame_step}",
+                    "initial_xyz": anchor.tolist(),
+                    "latest_xyz": moved_rim.center.tolist(),
+                    "spatial_ref": None,
+                    "siblings_initial": [],
+                }
+            opening = facing * (bar[1] - closed[1])
+
+        self.fixtures[target_role] = (roof, bar, closed, facing)
+        self.verify_goal(goal, bool(opening >= required), opening=opening)
+
+    def _separate_rim(self, label, rim):
+        """Lift a steeply leaning bowl away from the rim supporting it."""
+        for sibling in sorted(self.sibling_snapshots.get(label, ()),
+                              key=lambda s: np.linalg.norm(rim.center[:2] - s[:2])):
+            away = rim.center[:2] - sibling[:2]
+            dist = np.linalg.norm(away)
+            if (
+                rim.normal[2] < 0.75
+                and 0.01 < dist < 1.7 * rim.radius
+                and abs(rim.center[2] - sibling[2]) < rim.radius
+                and np.dot(away, rim.normal[:2]) < -0.5 * dist
+            ):
+                return away / dist * rim.radius
+        return None
+
+    def _execute_rim_transfer(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        assert goal.target is not None
+        target_role = goal.target.role
+        close = bool(candidate.successor_constraints.get("reserve_closure", False))
+        avoid_sides = tuple(candidate.successor_constraints.get("avoid_sides", ()))
+        grasp_side = candidate.successor_constraints.get("grasp_side")
+
+        rim, plate = self.bind_bowl_for_goal(goal)
+        self.measure(goal.subject.label, "rim", rim.center, 0.01)
+        self.invalidate_role(goal.subject.label, reason="rim_transfer")
+
+        if target_role in ("plate", "left_plate", "right_plate"):
+            if target_role in ("left_plate", "right_plate") or goal.target.qualifiers:
+                plate_xyz, _ = self._resolve_flat_receiver(goal.target)
+                plate = plate_xyz
+            else:
+                if plate is None:
+                    plate = reacquire.plate_surface(self.frame)
+                    if plate is None:
+                        plate = vision.find_plate(self.frame)
+                if plate is None:
+                    raise SolverBlocked(
+                        "missing plate support", category="insufficient_evidence", alternatives=("rescan",)
+                    )
+            self.measure(goal.target.label, "support", plate, 0.01)
+            clear_pose = (self.bot.p.copy(), self.bot.R.copy())
+            overlap = np.linalg.norm(plate[:2] - rim.center[:2]) < rim.radius + 0.058
+            target = plate + [0.0, 0.0, 0.006]
+            if (overlap or rim.normal[2] < .925) and any(k in DRAWER_ROLES for k in self.protected_baselines):
+                raise SolverBlocked("uncertain drawer extraction", category="geometric_conflict")
+            if rim.normal[2] < 0.925:
+                # Tilted bowl (e.g. perched on ramekin or cookies box): right and place
+                outcome = reacquire.right_and_place(
+                    self.bot, self.frame, rim, plate,
+                    separation=self._separate_rim(goal.subject.label, rim),
+                    on_lift=lambda: self._check_siblings(goal.subject.label, "side_lift"),
+                )
+                if outcome is False:
+                    # Recover if the tilted bowl rolled upright after an empty pinch
+                    if not bowls._after_empty_lift(self.bot, self.frame, rim, plate, None, clear_pose):
+                        raise SolverBlocked(
+                            "tilted rim righting failed",
+                            category="motion_stalled",
+                            alternatives=("avoid_side", "rescan"),
+                        )
+                elif outcome is None:
+                    if rim.normal[2] < 0.75:
+                        raise SolverBlocked(
+                            "steep rim without feasible side route",
+                            category="geometric_conflict",
+                            alternatives=("approach", "avoid_side"),
+                        )
+                    target = target.copy()
+                    target[:2] += 0.051 * rim.normal[:2]
+                    self._rim_transfer_v5(
+                        rim, target, avoid_sides=avoid_sides, grasp_side=grasp_side, plate=plate
+                    )
+            else:
+                self._rim_transfer_v5(
+                    rim, target, avoid_sides=avoid_sides, grasp_side=grasp_side, plate=plate
+                )
+            if overlap and self.bot.steps < 1500:
+                # If a hooked plate moved with the bowl, re-check after moving clear
+                before_frame = self.frame
+                bowls._move(self.bot, *clear_pose, tol=0.004)
+                self.refresh("check overlapping plate")
+                _, before_bowls = reacquire.detections(before_frame, None)
+                measured_p, current_bowls = reacquire.detections(self.frame, None)
+                re_rim = reacquire.displaced_receiver(before_bowls, current_bowls, rim, plate, measured_p)
+                if re_rim is not None and measured_p is not None:
+                    plate = measured_p
+                    self._rim_transfer_v5(re_rim, plate + [0.0, 0.0, 0.006], plate=plate)
+            self.refresh("plate release", clear=True)
+            placed, _ = self.bind_bowl_for_goal(goal, near=plate)
+            siblings_ok = self._verify_siblings_preserved(goal.subject.label)
+            self.measure(goal.subject.label, "rim", placed.center, 0.01)
+            on_plate = bool(np.linalg.norm(placed.center[:2] - plate[:2]) < 0.055)
+            diag = "confirmed" if (on_plate and siblings_ok) else ("sibling_disturbed" if not siblings_ok else "wrong_support")
+            self.verify_goal(
+                goal,
+                bool(on_plate and siblings_ok),
+                diagnosis=diag,
+                observed=placed.center,
+                siblings_preserved=siblings_ok,
+            )
+            return
+
+        if target_role == "cabinet_top":
+            roof = vision.cabinet(self.frame)
+            if roof is None:
+                raise SolverBlocked(
+                    "missing cabinet top surface",
+                    category="insufficient_evidence",
+                    alternatives=("rescan",),
+                )
+            self.measure(target_role, "flat_surface", roof, 0.01)
+            target = roof + [0.0, 0.0, 0.010]
+            self._rim_transfer_v5(rim, target, avoid_sides=avoid_sides, grasp_side=grasp_side)
+            self.refresh("cabinet top release", clear=True)
+            placed, _ = self.bind_bowl_for_goal(goal, near=target)
+            self.measure(goal.subject.label, "rim", placed.center, 0.01)
+            self.verify_goal(
+                goal,
+                bool(
+                    np.linalg.norm(placed.center[:2] - target[:2]) < 0.065
+                    and placed.center[2] > roof[2] + 0.025
+                ),
+                observed=placed.center,
+                roof=roof,
+            )
+            return
+
+        if target_role == "stove":
+            burner = vision.find_stove(self.frame)
+            if burner is None:
+                raise SolverBlocked(
+                    "missing stove surface", category="insufficient_evidence", alternatives=("rescan",)
+                )
+            self.measure(target_role, "flat_surface", burner, 0.01)
+            target = burner + [0.0, 0.0, 0.010]
+            if rim.normal[2] < 0.75:
+                if not reacquire.right_and_place(
+                    self.bot, self.frame, rim, burner,
+                    separation=self._separate_rim(goal.subject.label, rim),
+                    on_lift=lambda: self._check_siblings(goal.subject.label, "side_lift"), track_plate=False,
+                ):
+                    raise SolverBlocked("tilted rim transfer failed", category="motion_stalled")
+            else:
+                self._rim_transfer_v5(rim, target, avoid_sides=avoid_sides, grasp_side=grasp_side)
+            self.refresh("stove release", clear=True)
+            placed, _ = self.bind_bowl_for_goal(goal, near=target)
+            self.measure(goal.subject.label, "rim", placed.center, 0.01)
+            self.verify_goal(
+                goal,
+                bool(np.linalg.norm(placed.center[:2] - target[:2]) < 0.060),
+                observed=placed.center,
+            )
+            return
+
+        if target_role not in DRAWER_ROLES:
+            raise SolverBlocked(
+                f"rim_transfer has no supported receiver geometry for {target_role}",
+                category="capability_missing",
+                evidence={"subject": goal.subject.role, "target": target_role},
+            )
+        if target_role not in self.fixtures:
+            self.fixtures[target_role] = self._rails(target_role)
+        roof, bar, closed, facing = self.fixtures[target_role]
+        opening = facing * (bar[1] - closed[1])
+        # A vertical descent needs space for the front wall, overhanging
+        # rail, and closed-loop tracking error on both sides.
+        if facing < 0 and opening < 2 * rim.radius + .047:
+            # Allow a shorter pull only if both existing clearance requirements hold.
+            available = float(bar[1] - rim.center[1] - rim.radius - .012)
+            travel = min(2 * rim.radius + .057 - opening, available - .001)
+            sweep = float(bar[1] - travel - rim.center[1] - rim.radius)
+            bot = self.bot
+            bot.event("entry_conflict", opening=opening, diameter=2*rim.radius,
+                      pull_m=travel, swept_clearance=sweep)
+            if (sweep < .012 or travel > .04 or opening + travel < 2 * rim.radius + .047
+                    or bot.limit - bot.steps < 1150):
+                raise SolverBlocked("no safe empty-hand access adjustment", category="geometric_conflict")
+            # Pull from inside the front wall, away from the central bars.
+            high = bar + [.0, .067, .15]
+            start = bar + [.0, .067, .024]
+            end = bar + [.0, .025 - travel, .024]
+            exits = end + [0., .020, .15]
+            path = Route.start(bot, capability=self.capability).extend([high,start,end,exits],down())
+            if path is None or path.ticks + 940 > bot.limit - bot.steps:
+                raise SolverBlocked("drawer adjustment infeasible", category="geometric_conflict")
+            if not bot.move(high,down()):
+                raise SolverBlocked("drawer approach failed", category="motion_stalled")
+            bot.close()
+            if not bot.move(start,down(),speed=.005):
+                raise SolverBlocked("drawer hook obstructed", category="motion_stalled")
+            bot.move(end,down(),speed=.003,max_steps=42)
+            if not bot.move(bot.p + [0.,.018,.14],down(),speed=.005):
+                raise SolverBlocked("drawer exit obstructed", category="motion_stalled")
+            bot.open()
+            self.refresh("measure adjusted access",clear=True)
+            roof, bar, closed, facing = self._rails(target_role)
+            self.fixtures[target_role] = roof, bar, closed, facing
+            opening = facing * (bar[1] - closed[1])
+            rim, _ = self.bind_bowl_for_goal(goal)
+            bot.event("access_remeasured", opening=opening, radius=rim.radius)
+            if opening < 2*rim.radius + .047:
+                raise SolverBlocked("insufficient measured opening",category="geometric_conflict")
+        access_rel = Relation("open", target_role, "access", "temporary" if close else "maintain")
+        self.scene.facts[access_rel.key] = Fact(
+            bool(opening >= 2 * rim.radius + 0.026), (target_role,), self.bot.steps
+        )
+        if facing < 0:
+            target, offset = bowls._bottom_entry(bar, closed, roof, rim.radius)
+            # The rail centre is not the inner face. A protruding front panel
+            # can touch the released rim even after a collision-free descent.
+            target, offset = bowls.refine_drawer_release(
+                self.frame, bar, closed, rim.radius, target, offset
+            )
+        else:
+            target, offset = bowls._drawer_target(bar, closed, roof, facing), 0.0
+        suffix = ()
+        if close:
+            if facing != -1:
+                raise SolverBlocked("unsupported push direction", category="geometric_conflict")
+            suffix = ((bar + [0.014, -0.029, 0.15], turn("x", 33.0) @ down()),)
+        self._rim_transfer_v5(
+            rim,
+            target,
+            facing=facing,
+            offset=offset,
+            suffix=suffix,
+            reserve=240 if close else 0,
+            avoid_sides=avoid_sides,
+            grasp_side=grasp_side,
+        )
+        self.refresh("drawer release")
+        if close:
+            p, R = suffix[0]
+            if not bowls._move(self.bot, p, R):
+                raise SolverBlocked("closure approach failed", category="motion_stalled")
+            self._drawer_at_approach.add(target_role)
+            self.refresh("pre-contact")
+        else:
+            end = vision.rail(self.frame, roof, target_role.split("_")[0])
+            still_open = None if end is None else bool(facing * (end[1] - closed[1]) >= 0.14)
+            self.check(access_rel.key, still_open, handle=end)
+
+        placed, _ = self.bind_bowl_for_goal(goal, near=target)
+        self.measure(goal.subject.label, "rim", placed.center, 0.01)
+        self.verify_goal(
+            goal,
+            bool(np.linalg.norm(placed.center[:2] - target[:2]) < 0.052),
+            observed=placed.center,
+        )
+
+    # ------------------------------------------------------------------
+    # Unified Public Receiver & Color-Faithful Mug Helpers (5A-A2)
+    # ------------------------------------------------------------------
+
+    def _resolve_flat_receiver(
+        self,
+        target: EntityRef | str,
+        *,
+        scene: Scene | None = None,
+        require_fresh: bool = False,
+    ) -> tuple[np.ndarray, float]:
+        """Resolve any supported flat receiver strictly by full EntityRef (role + qualifiers + instance binding).
+
+        Handles plate[rightmost], plate[leftmost], left_plate, right_plate, dual-plate ties,
+        occlusion, movement detection, stale cache expiration, and fresh re-measurement.
+        Never silently defaults to plates[0] on qualified/ambiguous/stale receivers!
+        Returns (surface_xyz, surface_radius_m).
+        """
+        if isinstance(target, EntityRef):
+            target_role = target.role
+            qualifiers = tuple(target.qualifiers)
+            label = target.label
+        else:
+            target_role = str(target)
+            qualifiers = ()
+            if "[" in target_role and target_role.endswith("]"):
+                base, qpart = target_role[:-1].split("[", 1)
+                target_role = base
+                qualifiers = tuple(q.strip() for q in qpart.split(",") if q.strip())
+            label = str(target)
+
+        sc = scene if scene is not None else Scene(self.frame)
+        if target_role in ("plate", "left_plate", "right_plate"):
+            plates = sorted(sc.plates(), key=lambda p: float(p.xy[1]))
+            selector: str | None = None
+            if target_role == "right_plate" or "rightmost" in qualifiers or "right" in qualifiers:
+                selector = "rightmost"
+            elif target_role == "left_plate" or "leftmost" in qualifiers or "left" in qualifiers:
+                selector = "leftmost"
+
+            def _bind_plate(bind_label: str, plate_obj: Circle, visible_n: int) -> tuple[np.ndarray, float]:
+                xyz = np.r_[plate_obj.xy, plate_obj.z]
+                prev = self.instance_bindings.get(bind_label)
+                if prev is not None:
+                    prev_xyz = np.asarray(prev["latest_xyz"], dtype=float)
+                    moved_dist = float(np.linalg.norm(xyz[:2] - prev_xyz[:2]))
+                    if moved_dist > .030 and (prev.get("stale") or any(
+                        np.linalg.norm(p.xy - prev_xyz[:2]) < moved_dist for p in plates if p is not plate_obj
+                    )):
+                        raise SolverBlocked("ambiguous receiver after displacement", category="insufficient_evidence",
+                                            alternatives=("rescan",))
+                    if moved_dist > 0.030:
+                        self.bot.event(
+                            "instance_moved",
+                            role=bind_label,
+                            previous_xyz=prev_xyz.tolist(),
+                            new_xyz=xyz.tolist(),
+                            displacement_m=round(moved_dist, 4),
+                            step=self.frame_step,
+                        )
+                        self.invalidate_dependents(bind_label, reason="receiver_moved")
+                self.instance_bindings[bind_label] = {
+                    "instance_id": prev["instance_id"] if prev else f"{bind_label}@step{self.frame_step}",
+                    "initial_xyz": (prev["initial_xyz"] if prev is not None else xyz.tolist()),
+                    "latest_xyz": xyz.tolist(),
+                    "observed_at": self.frame_step,
+                    "stale": False,
+                    "visible_count": visible_n,
+                }
+                self.fixtures[bind_label] = plate_obj
+                return xyz, float(plate_obj.radius)
+
+            # When >= 2 plates are visible, bind left/right cleanly AND check lateral ties!
+            if len(plates) >= 2:
+                if selector == "rightmost":
+                    gap = float(plates[-1].xy[1] - plates[-2].xy[1])
+                    if gap < 0.035:
+                        raise SolverBlocked(
+                            f"ambiguous {label}: tied rightmost plates (y_gap={gap:.4f}m)",
+                            category="insufficient_evidence",
+                            alternatives=("observe", "rescan"),
+                            evidence={"label": label, "y_gap_m": round(gap, 4), "plate_count": len(plates)},
+                        )
+                    # Seed sibling left_plate binding too so covering right_plate never loses left_plate
+                    if "left_plate" not in self.instance_bindings or self.instance_bindings["left_plate"].get("stale"):
+                        _bind_plate("left_plate", plates[0], len(plates))
+                    self.fixtures["right_plate"] = plates[-1]
+                    if label != "right_plate":
+                        _bind_plate("right_plate", plates[-1], len(plates))
+                    return _bind_plate(label, plates[-1], len(plates))
+                if selector == "leftmost":
+                    gap = float(plates[1].xy[1] - plates[0].xy[1])
+                    if gap < 0.035:
+                        raise SolverBlocked(
+                            f"ambiguous {label}: tied leftmost plates (y_gap={gap:.4f}m)",
+                            category="insufficient_evidence",
+                            alternatives=("observe", "rescan"),
+                            evidence={"label": label, "y_gap_m": round(gap, 4), "plate_count": len(plates)},
+                        )
+                    # Seed sibling right_plate binding too so covering left_plate never loses right_plate
+                    if "right_plate" not in self.instance_bindings or self.instance_bindings["right_plate"].get("stale"):
+                        _bind_plate("right_plate", plates[-1], len(plates))
+                    self.fixtures["left_plate"] = plates[0]
+                    if label != "left_plate":
+                        _bind_plate("left_plate", plates[0], len(plates))
+                    return _bind_plate(label, plates[0], len(plates))
+                # Unqualified 'plate' with >=2 visible plates is ambiguous!
+                raise SolverBlocked(
+                    f"ambiguous unqualified plate receiver ({len(plates)} plates visible)",
+                    category="insufficient_evidence",
+                    alternatives=("observe", "rescan"),
+                    evidence={"label": label, "plate_count": len(plates)},
+                )
+
+            # Fewer than 2 plates visible (< 2): check whether we have a fresh, non-stale prior binding
+            if selector is not None:
+                alias_key = "right_plate" if selector == "rightmost" else "left_plate"
+                prior_binding = self.instance_bindings.get(label) or self.instance_bindings.get(alias_key)
+                is_stale = bool(prior_binding.get("stale", False)) if prior_binding is not None else True
+                bound_plate = self.fixtures.get(label) or self.fixtures.get(alias_key)
+                if not require_fresh and not is_stale and bound_plate is not None and prior_binding is not None and prior_binding.get("visible_count", 0) >= 2:
+                    near = [q for q in plates if np.linalg.norm(q.xy - bound_plate.xy) < 0.05]
+                    if near:
+                        return _bind_plate(label, near[0], len(plates))
+                    # Bound plate itself is temporarily occluded after already being confirmed from >=2 plates
+                    return np.r_[bound_plate.xy, bound_plate.z], float(bound_plate.radius)
+                # NEVER silently pick a single visible plate or stale cache for rightmost/leftmost!
+                raise SolverBlocked(
+                    f"missing or occluded {label} receiver (visible_plates={len(plates)}, stale={is_stale})",
+                    category="insufficient_evidence",
+                    alternatives=("rescan", "observe"),
+                    evidence={"label": label, "visible_plates": len(plates), "stale": is_stale},
+                )
+
+            # Single unqualified plate
+            if len(plates) == 1:
+                return _bind_plate(label, plates[0], 1)
+            prior_p = self.instance_bindings.get(label)
+            if not require_fresh and prior_p is not None and not prior_p.get("stale", False) and label in self.fixtures:
+                p = self.fixtures[label]
+                return np.r_[p.xy, p.z], float(p.radius)
+            surf = reacquire.plate_surface(self.frame)
+            if surf is None:
+                surf = vision.find_plate(self.frame)
+            if surf is not None:
+                return np.asarray(surf, dtype=float), 0.062
+            raise SolverBlocked(
+                "missing plate receiver",
+                category="insufficient_evidence",
+                alternatives=("rescan",),
+            )
+
+        if target_role == "stove":
+            prior_s = self.instance_bindings.get(label)
+            if not require_fresh and "stove" in self.fixtures and not (prior_s and prior_s.get("stale")):
+                st = self.fixtures["stove"]
+                burner = st.burner if hasattr(st, "burner") else np.asarray(st, dtype=float)
+                return burner, 0.075
+            try:
+                st = sc.stove()
+                self.fixtures["stove"] = st
+                self.instance_bindings[label] = {"latest_xyz": st.burner.tolist(), "observed_at": self.frame_step, "stale": False}
+                return st.burner, 0.075
+            except Unresolved:
+                burner = vision.find_stove(self.frame)
+                if burner is not None:
+                    self.fixtures["stove"] = burner
+                    self.instance_bindings[label] = {"latest_xyz": np.asarray(burner, dtype=float).tolist(), "observed_at": self.frame_step, "stale": False}
+                    return np.asarray(burner, dtype=float), 0.075
+                raise SolverBlocked(
+                    "missing stove receiver",
+                    category="insufficient_evidence",
+                    alternatives=("rescan",),
+                ) from None
+
+        if target_role == "cabinet_top":
+            prior_c = self.instance_bindings.get(label)
+            if not require_fresh and "cabinet_top" in self.fixtures and not (prior_c and prior_c.get("stale")):
+                return np.asarray(self.fixtures["cabinet_top"], dtype=float), 0.11
+            roof = vision.cabinet(self.frame)
+            if roof is None:
+                try:
+                    roof = sc.cabinet()
+                except Unresolved:
+                    roof = None
+            if roof is None:
+                raise SolverBlocked(
+                    "missing cabinet_top receiver",
+                    category="insufficient_evidence",
+                    alternatives=("rescan",),
+                )
+            self.fixtures["cabinet_top"] = np.asarray(roof, dtype=float)
+            self.instance_bindings[label] = {"latest_xyz": np.asarray(roof, dtype=float).tolist(), "observed_at": self.frame_step, "stale": False}
+            return np.asarray(roof, dtype=float), 0.11
+
+        raise SolverBlocked(
+            f"unsupported flat receiver: {label}",
+            category="capability_missing",
+            evidence={"target": label},
+        )
+
+    def _detect_mugs_all_colors(self, scene: Scene) -> dict[str, Circle]:
+        """Detect white, yellow_white, and red mugs without aliasing red onto white."""
+        mugs = dict(scene.mugs())
+        # A patterned wall and a pale inner rim need not form a connected
+        # red patch. Fit the upper lip in depth and classify the entire wall.
+        red = (scene.red > 42) & (scene.red > scene.green + 26) & (scene.red > scene.blue + 26)
+        for region in components(scene.room & (scene.h > 0.085) & (scene.h < 0.19), 100):
+            if np.mean(red[region]) < 0.15:
+                continue
+            pts = scene.xyz[region]
+            high = float(np.quantile(pts[:, 2], 0.994))
+            upper = pts[pts[:, 2] > high - 0.008]
+            span = np.ptp(upper[:, :2], axis=0)
+            if len(upper) < 60 or not np.all((span > 0.070) & (span < 0.125)):
+                continue
+            center, r = circle(upper)
+            if not 0.036 <= r <= 0.058:
+                continue
+            if any(np.linalg.norm(center - existing.xy) < 0.04 for existing in mugs.values()):
+                continue
+            if "red" in mugs:
+                raise Unresolved("ambiguous red mugs")
+            mugs["red"] = Circle(center, high, r)
+        return mugs
+
+    def _bind_mug_by_role(self, scene: Scene, role: str) -> tuple[str, Circle]:
+        mugs = self._detect_mugs_all_colors(scene)
+        if role == "white_mug":
+            key = "white"
+        elif role == "yellow_white_mug":
+            key = "yellow"
+        elif role == "red_mug":
+            key = "red"
+        elif role == "mug":
+            if len(mugs) == 1:
+                key = next(iter(mugs))
+            else:
+                raise SolverBlocked(
+                    f"ambiguous generic mug ({len(mugs)} mugs visible)",
+                    category="insufficient_evidence",
+                    alternatives=("rescan", "observe"),
+                )
+        else:
+            raise SolverBlocked(f"unsupported mug role {role}", category="capability_missing")
+        if key not in mugs:
+            raise SolverBlocked(
+                f"unresolved {role} (expected color={key}, visible={sorted(mugs)})",
+                category="insufficient_evidence",
+                alternatives=("rescan",),
+                evidence={"role": role, "expected_color": key, "visible": sorted(mugs)},
+            )
+        return key, mugs[key]
+
+    def _detect_mug_handle(self, scene: Scene, cup: Circle, color_key: str) -> tuple[np.ndarray, np.ndarray] | None:
+        """Detect mug handle protrusion direction & grasp point strictly from public RGB-D."""
+        dx = scene.x - cup.xy[0]
+        dy = scene.y - cup.xy[1]
+        r = np.hypot(dx, dy)
+        # Handle loop protrudes radially beyond cylinder wall (r_wall + 10..48 mm), below lip
+        band = (
+            scene.room
+            & (r > cup.radius + 0.009)
+            & (r < cup.radius + 0.048)
+            & (scene.z > cup.z - 0.072)
+            & (scene.z < cup.z - 0.012)
+        )
+        # Restrict to pixels consistent with mug ceramic/yellow/red color so unrelated objects aren't mistaken
+        if color_key == "white":
+            color_ok = (scene.red > 85) & (scene.green > 85) & (scene.blue > 85) & (abs(scene.red - scene.blue) < 35)
+        elif color_key == "yellow":
+            color_ok = (scene.red > 85) & (scene.green > 75)
+        else:
+            color_ok = (scene.red > 75) & (scene.red > scene.blue + 25)
+        pts = scene.xyz[band & color_ok]
+        if len(pts) < 12:
+            # Fallback to geometric protrusion close to the cylinder wall
+            pts = scene.xyz[band & (r < cup.radius + 0.036)]
+        if len(pts) < 12:
+            return None
+        # Find angular cluster with highest count (12 bins of 30 deg) to ignore distant clutter
+        rel_xy = pts[:, :2] - cup.xy
+        angles = np.arctan2(rel_xy[:, 1], rel_xy[:, 0])
+        best_dir = None
+        best_count = 0
+        for center_ang in np.linspace(-np.pi, np.pi, 24, endpoint=False):
+            diff = np.abs((angles - center_ang + np.pi) % (2 * np.pi) - np.pi)
+            in_wedge = diff < np.deg2rad(28.0)
+            cnt = int(np.count_nonzero(in_wedge))
+            if cnt > best_count:
+                best_count = cnt
+                mean_vec = np.mean(rel_xy[in_wedge], axis=0)
+                norm = float(np.linalg.norm(mean_vec))
+                if norm > 1e-4:
+                    best_dir = mean_vec / norm
+        if best_dir is None or best_count < 12:
+            return None
+        # Snap near cardinal ±Y/±X if close, preserving actual observed unit direction
+        p_handle = np.r_[cup.xy + best_dir * (cup.radius + 0.023), cup.z - 0.034]
+        return best_dir, p_handle
+
+    def _mug_rim_corridor_obstacles(
+        self, scene: Scene, cup: Circle, side: int, angle: float = 0.
+    ) -> int:
+        """Count non-mug obstacle RGB-D points inside the rim-pinch outer finger & wrist corridor."""
+        normal = side * np.array([-np.sin(angle), np.cos(angle)])
+        wall_xy = cup.xy + normal * (cup.radius - .0035)
+        outer_pad_xy = wall_xy + normal * .034
+        dx_c = scene.x - cup.xy[0]
+        dy_c = scene.y - cup.xy[1]
+        r_cup = np.hypot(dx_c, dy_c)
+        # Exclude the mug's own cylinder body
+        non_mug = scene.room & (r_cup > cup.radius + 0.014) & (scene.h > 0.018)
+        # Outer finger pad sweep box & wrist descent envelope above the rim wall
+        d_pad = np.hypot(scene.x - outer_pad_xy[0], scene.y - outer_pad_xy[1])
+        pad_hit = non_mug & (d_pad < 0.034) & (scene.z < cup.z + 0.090)
+        d_wall = np.hypot(scene.x - wall_xy[0], scene.y - wall_xy[1])
+        overhead_hit = non_mug & (d_wall < 0.048) & (scene.z > cup.z + 0.012) & (scene.z < cup.z + 0.145)
+        return int(np.count_nonzero(pad_hit | overhead_hit))
+
+    def _rim_heading(self, scene, cup, side, goal):
+        count = self._mug_rim_corridor_obstacles(scene, cup, side)
+        if (count < 35 or not self.stationary_mugs
+                or self.goal.grasp_sides.get(goal.subject.role) == "handle"
+                or self.goal.approaches.get(goal.subject.role) == "side"):
+            return 0., count
+        # Keep the pinch opposite the handle. Turn both fingers and the
+        # placement offset together; reject any corridor by the same test.
+        for degrees in (30, -30, 45, -45, 60, -60):
+            angle = np.deg2rad(degrees)
+            hits = self._mug_rim_corridor_obstacles(scene, cup, side, angle)
+            self.bot.event("alternate_rim", role=goal.subject.role, degrees=degrees, hits=hits)
+            if hits < 35:
+                return angle, hits
+        return 0., count
+
+    def _compute_scene_hints(self, pending: list[GoalSpec]) -> dict[str, Any]:
+        """Compute public RGB-D clearance hints for multi-method skill ranking."""
+        if self.frame is None:
+            return {}
+        hints: dict[str, Any] = {}
+        mug_goals = [
+            g for g in pending
+            if g.verb == "place" and g.subject.role in ("white_mug", "yellow_white_mug", "red_mug", "mug")
+        ]
+        if mug_goals and not self.defer_rim_clearance_to_backtrack:
+            try:
+                scene = Scene(self.frame)
+            except Exception:
+                scene = None
+            if scene is not None:
+                for g in mug_goals:
+                    try:
+                        ckey, cup = self._bind_mug_by_role(scene, g.subject.role)
+                    except SolverBlocked:
+                        continue
+                    handle_info = self._detect_mug_handle(scene, cup, ckey)
+                    if handle_info is not None:
+                        u_h, _ = handle_info
+                        rim_side = -1 if u_h[1] >= 0 else 1
+                    else:
+                        rim_side = 1 if ckey == "yellow" else -1
+                    if len(mug_goals) == 1:
+                        _, obs_pts = self._rim_heading(scene, cup, rim_side, g)
+                    else:
+                        obs_pts = self._mug_rim_corridor_obstacles(scene, cup, rim_side)
+                    hints[g.subject.role] = {
+                        "rim_obstructed": obs_pts >= 35,
+                        "rim_obstacle_points": obs_pts,
+                        "handle_visible": handle_info is not None,
+                        "rim_side": rim_side,
+                    }
+                    self.bot.event(
+                        "mug_clearance_probe",
+                        role=g.subject.role,
+                        rim_side=rim_side,
+                        rim_obstacle_points=obs_pts,
+                        rim_obstructed=obs_pts >= 35,
+                        handle_visible=handle_info is not None,
+                    )
+
+        pkg_roles = {
+            "alphabet_soup",
+            "tomato_sauce",
+            "cream_cheese",
+            "butter",
+            "chocolate_pudding",
+            "orange_juice",
+            "milk",
+            "ketchup",
+            "bbq_sauce",
+            "salad_dressing",
+        }
+        pkg_goals = [
+            g for g in pending
+            if g.verb == "place" and g.subject.role in pkg_roles and g.relation in ("in", "on")
+        ]
+        if pkg_goals and not self.defer_package_clearance_to_backtrack:
+            try:
+                objects = groceries.detect(self.frame)
+                cloud = groceries._obstacle_cloud(self.frame, self.bot.p, objects)
+            except Exception:
+                objects = {}
+                cloud = None
+            if cloud is not None:
+                for g in pkg_goals:
+                    role = g.subject.role
+                    part = objects.get(role)
+                    if part is None:
+                        continue
+                    avoid = self.goal.avoid_sides.get(role, ())
+                    top_g = constrained_package_grasp(part, cloud, avoid_sides=avoid, approach="top_only")
+                    tilt_g = constrained_package_grasp(part, cloud, avoid_sides=avoid, approach="tilted")
+                    top_risk = int(top_g[2]) if top_g is not None else 999
+                    tilt_risk = int(tilt_g[2]) if tilt_g is not None else 999
+                    hints[role] = {
+                        "top_obstructed": top_risk >= 15,
+                        "tilted_better": tilt_g is not None and tilt_risk < top_risk,
+                        "top_risk": top_risk,
+                        "tilted_risk": tilt_risk,
+                    }
+                    self.bot.event(
+                        "package_clearance_probe",
+                        role=role,
+                        top_risk=top_risk,
+                        tilted_risk=tilt_risk,
+                        top_obstructed=top_risk >= 15,
+                        tilted_better=bool(tilt_g is not None and tilt_risk < top_risk),
+                    )
+        return hints
+
+    def _execute_mug_rim_transfer(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        assert goal.target is not None
+        scene = Scene(self.frame)
+        color_key, cup = self._bind_mug_by_role(scene, goal.subject.role)
+        target_xyz, _ = self._resolve_flat_receiver(goal.target, scene=scene)
+
+        handle_info = self._detect_mug_handle(scene, cup, color_key)
+        if handle_info is not None and abs(handle_info[0][1]) > 0.35:
+            side = -1 if handle_info[0][1] > 0 else 1
+        elif goal.target.role == "right_plate" or color_key == "yellow":
+            side = 1
+        else:
+            side = -1
+
+        # Preflight rim-wall finger corridor BEFORE issuing any robot motion!
+        angle, obs_pts = self._rim_heading(scene, cup, side, goal)
+        self.bot.event(
+            "mug_rim_preflight",
+            angle=angle,
+            role=goal.subject.role,
+            target=goal.target.role,
+            side=side,
+            rim_obstacle_points=obs_pts,
+            feasible=obs_pts < 35,
+        )
+        if obs_pts >= 35:
+            raise SolverBlocked(
+                f"mug rim grasp corridor obstructed ({obs_pts} obstacle points on side={side})",
+                category="geometric_conflict",
+                alternatives=("grasp_side", "approach"),
+                evidence={"role": goal.subject.role, "side": side, "obstacle_points": obs_pts},
+            )
+
+        self.measure(goal.subject.role, "mug_rim", np.r_[cup.xy, cup.z], 0.008)
+        self.measure(goal.target.role, "flat_surface", target_xyz, 0.010)
+        self.invalidate_role(goal.subject.role, reason="mug_rim_transfer")
+        wall = side * np.array([-np.sin(angle), np.cos(angle)]) * (cup.radius - .0035)
+        start = np.r_[cup.xy + wall, cup.z - 0.024]
+        end = np.r_[target_xyz[:2] + wall, start[2] + float(target_xyz[2]) - scene.table + 0.004]
+        travel = max(float(end[2]) + 0.078, 0.198)
+        # Public RGB-D transit-corridor clearance check: if another tall object sits between
+        # cup and target surface, elevate transit above it rather than clipping sideways.
+        seg = target_xyz[:2] - cup.xy
+        seg_len = float(np.linalg.norm(seg))
+        if seg_len > 0.12:
+            # Restrict to tabletop obstacle heights (< 0.30 m) so the robot's own hovering wrist/arm is never treated as an obstacle!
+            pts = scene.xyz[scene.room & (scene.h > 0.055) & (scene.h < 0.30)]
+            if len(pts) > 0:
+                rel_s = pts[:, :2] - cup.xy
+                t_proj = np.clip((rel_s @ seg) / (seg_len * seg_len), 0.0, 1.0)
+                closest = cup.xy + t_proj[:, None] * seg[None, :]
+                dist_seg = np.linalg.norm(pts[:, :2] - closest, axis=1)
+                away_ends = (
+                    (np.linalg.norm(pts[:, :2] - cup.xy, axis=1) > cup.radius + 0.025)
+                    & (np.linalg.norm(pts[:, :2] - target_xyz[:2], axis=1) > 0.075)
+                )
+                in_corridor = (dist_seg < cup.radius + 0.055) & away_ends
+                if np.any(in_corridor):
+                    obs_top = float(np.quantile(pts[in_corridor, 2], 0.98))
+                    mug_height = max(0.085, float(cup.z - scene.table))
+                    travel = max(travel, min(obs_top + mug_height + 0.022, float(scene.table) + 0.36))
+        for cand_R in (down(OPEN_Y + angle), down(OPEN_Y + angle + np.pi)):
+            route = Route.start(self.bot, capability=self.capability).extend(
+                [
+                    np.r_[start[:2], start[2] + 0.086],
+                    start,
+                    np.r_[start[:2], travel],
+                    np.r_[end[:2], travel],
+                    end + [0.0, 0.0, 0.036],
+                    end,
+                    np.r_[end[:2], travel],
+                ],
+                cand_R,
+            )
+            if route is not None:
+                chosen_R = cand_R
+                break
+        else:
+            raise SolverBlocked("unreachable mug rim transfer", category="geometric_conflict")
+        kitchen_transfer(self.bot, start, end, chosen_R, travel)
+        self.refresh("mug rim release")
+        after_mugs = self._detect_mugs_all_colors(Scene(self.frame))
+        placed = after_mugs.get(color_key)
+        released = getattr(self.bot, "width", 1.0) > 0.55
+        if placed is None:
+            verdict, diag = None, "mug_not_reobserved"
+        elif not released:
+            verdict, diag = False, "not_released"
+        elif np.linalg.norm(placed.xy - target_xyz[:2]) < 0.068:
+            verdict, diag = True, "confirmed"
+        else:
+            verdict, diag = False, "wrong_support"
+        self.verify_goal(
+            goal,
+            verdict,
+            diagnosis=diag,
+            method="mug_rim_transfer",
+            observed=placed.xy if placed else None,
+            target=target_xyz[:2],
+        )
+
+    def _execute_mug_handle_transfer(self, candidate: SkillCandidate) -> None:
+        """Alternative grasp method for the SAME mug placement goal using the visible handle loop."""
+        goal = candidate.primary_goal
+        assert goal.target is not None
+        bot = self.bot
+        scene = Scene(self.frame)
+        color_key, cup = self._bind_mug_by_role(scene, goal.subject.role)
+        target_xyz, _ = self._resolve_flat_receiver(goal.target, scene=scene)
+
+        handle_info = self._detect_mug_handle(scene, cup, color_key)
+        if handle_info is None:
+            raise SolverBlocked(
+                f"mug handle not visible for {goal.subject.role}",
+                category="insufficient_evidence",
+                alternatives=("rescan", "grasp_side"),
+            )
+        u_handle, p_handle = handle_info
+        # Orient gripper fingers across the handle loop, checking both 180-deg parallel-jaw
+        # wrist symmetries so joint-7 limits never prematurely reject a feasible handle grasp.
+        theta = float(np.arctan2(u_handle[1], u_handle[0]))
+        base_yaw = ((theta + np.pi / 2 + np.pi / 2) % np.pi) - np.pi / 2
+        tilt_axis = np.array([-u_handle[1], u_handle[0], 0.0], dtype=float)
+        from scipy.spatial.transform import Rotation
+
+        best_plan = None
+        for tilt_deg in (42.0, 34.0, 26.0, 18.0):
+            for yaw_sym in (0.0, np.pi):
+                yaw = base_yaw + yaw_sym
+                R = Rotation.from_rotvec(np.deg2rad(tilt_deg) * tilt_axis).as_matrix() @ down(yaw)
+                p_pick = p_handle.copy()
+                p_pre = p_pick + np.r_[u_handle * 0.055, 0.095]
+                p_end = np.r_[
+                    target_xyz[:2] + (p_pick[:2] - cup.xy),
+                    p_pick[2] + (target_xyz[2] - scene.table) + 0.006,
+                ]
+                high = max(float(p_end[2]) + 0.095, float(p_pick[2]) + 0.095, 0.225)
+                p_lift = np.r_[p_pick[:2], high]
+                p_transit = np.r_[p_end[:2], high]
+                p_retreat = p_end + np.r_[u_handle * 0.055, 0.095]
+                route = Route.start(bot, capability=self.capability).extend(
+                    [p_pre, p_pick, p_lift, p_transit, p_end, p_retreat], R
+                )
+                if route is not None and route.ticks + 60 <= bot.limit - bot.steps:
+                    best_plan = (R, p_pre, p_pick, p_lift, p_transit, p_end, p_retreat, tilt_deg, route.ticks)
+                    break
+            if best_plan is not None:
+                break
+
+        if best_plan is None:
+            raise SolverBlocked(
+                f"mug handle route unreachable for {goal.subject.role}->{goal.target.role}",
+                category="geometric_conflict",
+                alternatives=("grasp_side", "approach"),
+            )
+
+        R, p_pre, p_pick, p_lift, p_transit, p_end, p_retreat, tilt_deg, est_ticks = best_plan
+        self.measure(goal.subject.role, "mug_handle", p_pick, 0.008)
+        self.measure(goal.target.role, "flat_surface", target_xyz, 0.010)
+        bot.event(
+            "mug_handle_plan",
+            role=goal.subject.role,
+            target=goal.target.role,
+            handle_dir=u_handle,
+            pick=p_pick,
+            release=p_end,
+            tilt_deg=tilt_deg,
+            estimated_ticks=est_ticks,
+        )
+        self.invalidate_role(goal.subject.role, reason="mug_handle_transfer")
+
+        # Execute handle grasp -> lift -> transit -> release -> lateral retreat
+        goto(bot, p_pre, R)
+        goto(bot, p_pick, R, 0.004)
+        bot.empty_opening = getattr(bot, "width", None)
+        bot.close(18)
+        goto(bot, p_lift, R, 0.005)
+        if getattr(bot, "width", 0.5) < 0.020:
+            bot.open()
+            raise SolverBlocked(
+                "mug handle grasp slipped on lift",
+                category="motion_stalled",
+                alternatives=("rescan", "grasp_side"),
+            )
+        goto(bot, p_transit, R, 0.006)
+        goto(bot, p_end, R, 0.0035, contact=0.012)
+        let_go(bot, p_retreat, R)
+        goto(bot, above(p_retreat, max(float(p_retreat[2]) + 0.04, 0.24)), down(OPEN_Y))
+        self.refresh("mug handle release")
+        after_mugs = self._detect_mugs_all_colors(Scene(self.frame))
+        placed = after_mugs.get(color_key)
+        released = getattr(bot, "width", 1.0) > 0.55
+        if placed is None:
+            verdict, diag = None, "mug_not_reobserved"
+        elif not released:
+            verdict, diag = False, "not_released"
+        elif np.linalg.norm(placed.xy - target_xyz[:2]) < 0.072:
+            verdict, diag = True, "confirmed"
+        else:
+            verdict, diag = False, "wrong_support"
+        self.verify_goal(
+            goal,
+            verdict,
+            diagnosis=diag,
+            method="mug_handle_transfer",
+            observed=placed.xy if placed else None,
+            target=target_xyz[:2],
+        )
+
+    def _execute_pot_handle_transfer(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        assert goal.target is not None
+        target_role = goal.target.role
+        scene = None
+        target_xyz = None
+        unplaced: list[Any] = []
+        last_reason = "unresolved unplaced moka pot"
+        for attempt in range(2):
+            try:
+                scene = Scene(self.frame)
+                target_xyz, _ = self._resolve_flat_receiver(goal.target, scene=scene)
+                pots = scene.pots()
+                unplaced = [p for p in pots if np.linalg.norm(p[0][:2] - target_xyz[:2]) > 0.085]
+                if unplaced:
+                    break
+                last_reason = "unresolved unplaced moka pot"
+            except (Unresolved, SolverBlocked) as exc:
+                last_reason = str(exc)
+            if attempt == 0:
+                self.bot.event("local_recovery", reason=last_reason, role="moka_pot")
+                self.bot.hold(3)
+                self.refresh("retry pot detection")
+        if not unplaced or scene is None or target_xyz is None:
+            raise SolverBlocked(
+                last_reason,
+                category="insufficient_evidence",
+                alternatives=("rescan", "observe"),
+            )
+        total_pots = sum(
+            1 for g in self.goal.goals
+            if g.subject.role == "moka_pot" and g.target is not None and g.target.role == target_role
+        )
+        pot = unplaced[0]
+        source_xy = pot[0][:2].copy()
+        if total_pots == 2:
+            offsets = ((-0.041, -0.008), (0.041, 0.008))
+            offset = offsets[min(self.pot_slots_used, 1)]
+        else:
+            offset = (0.0, 0.0)
+        self.measure(goal.subject.label, "pot_handle", pot[1], 0.010)
+        self.measure(target_role, "flat_surface", target_xyz, 0.010)
+        self.invalidate_role(goal.subject.label, reason="pot_handle_transfer")
+        landing = target_xyz + [offset[0], offset[1], 0.0]
+        kitchen.kettle(self.bot, pot, landing, scene.table)
+        self.pot_slots_used += 1
+        self.refresh("pot release")
+        after = Scene(self.frame)
+        # Verify vacated source AND elevated body points centered over the ACTUAL bound target!
+        still_at_source = any(np.linalg.norm(p[0][:2] - source_xy) < 0.055 for p in after.pots())
+        pts = after.xyz.reshape(-1, 3)
+        above_target = (
+            (np.linalg.norm(pts[:, :2] - landing[:2], axis=1) < 0.075)
+            & (pts[:, 2] > target_xyz[2] + 0.040)
+            & (pts[:, 2] < target_xyz[2] + 0.220)
+        )
+        released = getattr(self.bot, "width", 1.0) > 0.55
+        on_target = released and (not still_at_source) and int(above_target.sum()) >= 60
+        diag = (
+            "confirmed"
+            if on_target
+            else ("not_released" if not released else ("still_at_source" if still_at_source else "wrong_support"))
+        )
+        self.verify_goal(
+            goal,
+            on_target,
+            diagnosis=diag,
+            target=landing,
+            still_at_source=still_at_source,
+            target_points=int(above_target.sum()),
+        )
+
+    def _execute_bottle_neck_transfer(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        assert goal.target is not None
+        bot = self.bot
+        scene = Scene(self.frame)
+        target_role = goal.target.role
+        cap = scene.bottle()
+        source_xy = cap[:2].copy()
+        self.measure(goal.subject.role, "bottle_neck", cap, 0.010)
+
+        if target_role == "wine_rack":
+            shelf = scene.rack()
+            self.measure(target_role, "sloped_rack", shelf.center, 0.010)
+            self.invalidate_role(goal.subject.role, reason="bottle_neck_transfer")
+            kitchen.wine(bot, scene, sloped=True)
+            check_center = shelf.center
+            check_radius = max(0.11, float(shelf.width) * 0.65)
+            z_lo, z_hi = float(shelf.center[2] - 0.06), float(shelf.center[2] + 0.14)
+        elif target_role == "cabinet_top":
+            surface = scene.cabinet()
+            self.measure(target_role, "flat_surface", surface, 0.010)
+            self.invalidate_role(goal.subject.role, reason="bottle_neck_transfer")
+            kitchen.wine(bot, scene, sloped=False)
+            check_center = surface
+            check_radius = 0.12
+            z_lo, z_hi = float(surface[2] + 0.04), float(surface[2] + 0.24)
+        elif target_role in ("plate", "left_plate", "right_plate", "stove"):
+            surface, _ = self._resolve_flat_receiver(goal.target, scene=scene)
+            self.measure(target_role, "flat_surface", surface, 0.010)
+            pick = cap - [0.0, 0.0, 0.079]
+            R = turn("x", -70.0) @ down(OPEN_X)
+            high_pick = pick + [0.0, 0.085, 0.19]
+            near = pick + [0.0, 0.085, 0.035]
+            target_place = surface + [0.0, 0.0, pick[2] - scene.table + 0.008]
+            height = max(float(target_place[2]) + 0.085, 0.36)
+            self.invalidate_role(goal.subject.role, reason="bottle_neck_transfer")
+            goto(bot, high_pick, R)
+            goto(bot, near, R)
+            goto(bot, pick, R, 0.004)
+            bot.close(18)
+            if not 0.06 <= bot.width <= 0.78:
+                raise SolverBlocked("wine neck pinch failed", category="motion_stalled")
+            goto(bot, above(pick, 0.36), R, 0.005)
+            goto(bot, above(target_place, height), R, 0.005)
+            if bot.width < 0.06:
+                raise SolverBlocked("wine neck hold lost", category="motion_stalled")
+            goto(bot, target_place, R, 0.003, contact=0.015)
+            let_go(bot, above(target_place, height), R)
+            check_center = surface
+            check_radius = 0.10
+            z_lo, z_hi = float(surface[2] + 0.04), float(surface[2] + 0.24)
+        else:
+            raise SolverBlocked(
+                f"bottle_neck_transfer has no supported receiver for {target_role}",
+                category="capability_missing",
+            )
+
+        self.refresh("wine release")
+        # Honest postcondition verification: NEVER assume disappearance == success!
+        # Require open gripper, vacated source, AND visible dark-green bottle points on the bound target.
+        after_pts = self.frame.xyz.reshape(-1, 3)
+        valid_frame = int(np.count_nonzero(np.linalg.norm(after_pts, axis=1) > 1e-4))
+        released = getattr(bot, "width", 1.0) > 0.55
+        if valid_frame < 200:
+            self.verify_goal(
+                goal,
+                None,
+                diagnosis="occluded",
+                source=cap,
+                target=check_center,
+            )
+            return
+
+        after_scene = Scene(self.frame)
+        still_at_source = False
+        try:
+            remaining = after_scene.bottle()
+            if np.linalg.norm(remaining[:2] - source_xy) <= 0.08:
+                still_at_source = True
+        except Unresolved:
+            still_at_source = False
+
+        dark_green = (
+            (after_scene.green >= after_scene.red)
+            & (after_scene.green >= after_scene.blue)
+            & (after_scene.green < 55)
+        )
+        near_target = (
+            after_scene.room
+            & (np.hypot(after_scene.x - check_center[0], after_scene.y - check_center[1]) < check_radius)
+            & (after_scene.z > z_lo)
+            & (after_scene.z < z_hi)
+        )
+        bottle_target_pts = int(np.count_nonzero(near_target & dark_green))
+        elevated_target_pts = int(np.count_nonzero(near_target))
+
+        if not released:
+            verdict, diag = False, "not_released"
+        elif still_at_source:
+            verdict, diag = False, "still_at_source"
+        elif bottle_target_pts >= 25 or (target_role == "wine_rack" and elevated_target_pts >= 90):
+            verdict, diag = True, "confirmed"
+        else:
+            verdict, diag = False, "missing_at_target"
+
+        self.verify_goal(
+            goal,
+            verdict,
+            diagnosis=diag,
+            source=cap,
+            target=check_center,
+            still_at_source=still_at_source,
+            bottle_target_points=bottle_target_pts,
+            elevated_target_points=elevated_target_pts,
+            released=released,
+        )
+
+    def _execute_edge_slot_insertion(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        bot = self.bot
+        scene = Scene(self.frame)
+        move = edge_insertion(scene)
+        self.measure(goal.subject.role, move.part, move.pick, 0.008)
+        self.measure(goal.target.role, "entry", move.entry, 0.010)
+        self.fixtures[goal.target.role] = move.fixture
+        move.predict(bot, 0)
+        self.invalidate_role(goal.subject.role, reason="edge_slot_insertion")
+        move.execute(bot)
+        self.refresh("after slot insertion")
+        self.verify_goal(goal, move.observe_effect(bot, frame=self.frame))
+
+    def _execute_handle_cavity_insertion(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        bot = self.bot
+        close = bool(candidate.successor_constraints.get("reserve_closure", False))
+        scene = Scene(self.frame)
+        oven = door.measure_oven(scene)
+        angle = door.door_angle(scene, oven)
+        color_key, cup = self._bind_mug_by_role(scene, goal.subject.role)
+        neighbours = [c for k, c in self._detect_mugs_all_colors(scene).items() if k != color_key]
+        if close:
+            for other in neighbours:
+                margin = swing_margin(other.xy - oven.hinge, other.radius,
+                                      np.linalg.norm(oven.door - oven.hinge), min(angle, -2.06))
+                bot.event("swing_margin", margin=margin, hinge=oven.hinge, obstacle=other.xy)
+                if margin <= 0:
+                    raise SolverBlocked(
+                        "protected object in closing sector",
+                        category="geometric_conflict",
+                        evidence={"margin_m": margin, "recoverable": False},
+                    )
+        if angle > -2.0:
+            door.sweep_door(bot, oven, angle, opening=True)
+            self.refresh("after microwave open")
+            scene = Scene(self.frame)
+            oven = door.measure_oven(scene)
+        color_key, cup = self._bind_mug_by_role(scene, goal.subject.role)
+        neighbours = [c for k, c in self._detect_mugs_all_colors(scene).items() if k != color_key]
+        move = handle_insertion(scene, oven, color_key=color_key, mug_override=cup, close=close)
+        move = avoid_neighbours(move, cup, neighbours)
+        bot.event("carry_corridor", offset=move.bypass, neighbours=len(neighbours))
+        self.measure(goal.subject.role, move.part, move.pick, 0.008)
+        self.measure(goal.target.role, "entry", move.entry, 0.010)
+        self.fixtures[goal.target.role] = move.fixture
+        height = cup.z - scene.table
+        room = oven.top - oven.shelf[2] - 0.025
+        if close and height >= room:
+            raise SolverBlocked("insufficient headroom before grasp", category="geometric_conflict")
+        move.predict(bot, 600 if close else 0)
+        self.invalidate_role(goal.subject.role, reason="handle_cavity_insertion")
+
+        def check_lift():
+            expected = bot.p + np.r_[cup.xy, cup.z] - move.pick
+            for camera in ("agentview", "robot0_eye_in_hand"):
+                frame = bot.observe(camera)
+                pts = frame.xyz.reshape(-1, 3) - expected
+                wall = abs(np.linalg.norm(pts[:, :2], axis=1) - cup.radius) < 0.009
+                wall &= (pts[:, 2] < 0.006) & (pts[:, 2] > -0.045)
+                wall &= np.linalg.norm(pts[:, :2] + expected[:2] - bot.p[:2], axis=1) > 0.045
+                bot.event(
+                    "payload_view",
+                    item=goal.subject.label,
+                    camera=camera,
+                    points=int(wall.sum()),
+                    expected=expected,
+                    width=bot.width,
+                )
+                if wall.sum() >= 40 and np.ptp(pts[wall, 0]) > cup.radius:
+                    rim = pts[wall & (pts[:, 2] > -0.008), :2]
+                    if len(rim) < 40 or np.ptp(rim[:, 0]) < cup.radius:
+                        continue
+                    xy = np.linalg.lstsq(
+                        np.column_stack([2 * rim, np.ones(len(rim))]),
+                        np.sum(rim**2, axis=1),
+                        rcond=None,
+                    )[0][:2]
+                    radius = float(np.median(np.linalg.norm(rim - xy, axis=1)))
+                    offset = move.final @ move.jaw.T @ np.r_[xy, 0.0]
+                    bot.event(
+                        "lift_fit",
+                        observed_offset=xy,
+                        rotated_offset=offset,
+                        radius=radius,
+                        remaining=bot.limit - bot.steps,
+                    )
+                    if abs(radius - cup.radius) <= 0.009 and np.linalg.norm(xy) <= 0.008:
+                        return offset
+            raise SolverBlocked("cup wall not seen at lift", category="insufficient_evidence")
+
+        try:
+            released_at = move.execute(bot, on_lift=check_lift)
+        except Unresolved as exc:
+            raise SolverBlocked(
+                str(exc),
+                category="motion_stalled",
+                evidence={"residual": (move.release - bot.p).tolist(), "width": bot.width},
+            ) from exc
+        self.release_unknown = goal.key
+        self.refresh("inspect insertion")
+        low, high = door.exposed_handle(
+            Scene(self.frame), released_at, oven.shelf[2], color_key=color_key
+        )
+        # Top silhouette can lie in front of the actual panel. Use the
+        # farther of the measured lip and the hinge envelope.
+        edge = max(oven.hinge[1] + 0.010, oven.shelf[1] - 0.082)
+        setback = float(low[1] - edge)
+        bot.event("panel_gap", edge=edge, handle_front=low[1], clearance=setback)
+        bot.event("exposed_handle", low=low, high=high, color=color_key, setback=setback)
+        self.verify_goal(goal, True, diagnosis="exposed_handle_after_withdrawal", setback=setback)
+        self.release_unknown = None
+        if close:
+            # Keep the rear of the wrist above a neighbouring cup on the
+            # approach to the lower bar. The handle arc stays in the YZ plane.
+            pitch, yaw = 80.0, 0.0
+            for name, other in scene.mugs().items():
+                dx, dy = move.release[:2] - other.xy
+                if name != color_key and 0 < dy < 0.32 and abs(dx) < other.radius + 0.06:
+                    pitch, yaw = 69.0, float(np.copysign(14.0, dx))
+            allowed = closure_envelope(height, cup.radius, room, setback, tolerance=0.004)
+            bot.event(
+                "closure_clearance", room=room, height=height, angles=allowed, pitch=pitch, yaw=yaw
+            )
+            if allowed is None:
+                raise SolverBlocked(
+                    "insufficient headroom for handle", category="geometric_conflict"
+                )
+            if allowed:
+                door.seat_handle(bot, oven, low, high, edge, move.final, pitch, yaw)
+                self.refresh("inspect final handle setback")
+                low2, high2 = door.exposed_handle(
+                    Scene(self.frame), released_at, oven.shelf[2], color_key=color_key
+                )
+                bot.event("panel_recheck", low=low2, high=high2, clearance=low2[1] - edge)
+                if low2[1] - edge < 0.004:
+                    raise SolverBlocked(
+                        "handle still in panel envelope",
+                        category="geometric_conflict",
+                        evidence={"recoverable": False},
+                    )
+            else:
+                # The handle is already behind the closed edge. Move above the
+                # neighbouring cup before changing wrist orientation.
+                goto(bot, above(move.entry, oven.top + 0.09), move.final, 0.006)
+        self.refresh("after cavity insertion")
+
+    def _execute_prismatic_drawer_close(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        bot = self.bot
+        target_role = goal.subject.role
+        level = target_role.split("_")[0]
+        standalone = target_role not in self.fixtures
+        if standalone:
+            roof, bar, closed, facing = self._rails(target_role)
+            self.fixtures[target_role] = (roof, bar, closed, facing)
+        else:
+            roof, bar, closed, facing = self.fixtures[target_role]
+
+        opening = facing * (bar[1] - closed[1])
+        # Already closed: verify directly without unnecessary contact
+        if abs(float(bar[1] - closed[1])) < 0.008:
+            self.verify_goal(
+                goal,
+                True,
+                diagnosis="already_closed",
+                handle=bar,
+                residual=float(abs(bar[1] - closed[1])),
+                standalone=standalone,
+            )
+            return
+
+        if facing != -1:
+            raise SolverBlocked(
+                f"drawer close unsupported for facing={facing} on {target_role}",
+                category="capability_missing",
+                evidence={"target": target_role, "facing": facing, "opening": float(opening)},
+            )
+
+        at_approach = target_role in self._drawer_at_approach
+        self._drawer_at_approach.discard(target_role)
+        # Only enforce bowl-inside pre-check when a preceding bowl->drawer placement completed
+        require_bowl_inside = any(
+            g.verb == "place"
+            and g.subject.role == "bowl"
+            and g.target is not None
+            and g.target.role == target_role
+            and g.key in self.completed
+            for g in self.goal.goals
+        )
+
+        key = Relation("open", target_role, "access").key
+        self.scene.facts.pop(key, None)
+        self.completed.pop(key, None)
+        bot.event("retire", relation=key)
+        self.invalidate_role(
+            target_role,
+            reason="prismatic_drawer_close",
+            clear_binding=False,
+            preserve_containment=True,
+        )
+        if not bowls._close_drawer(
+            bot,
+            roof,
+            bar,
+            closed,
+            at_approach=at_approach,
+            level=level,
+            require_bowl_inside=require_bowl_inside,
+        ):
+            raise SolverBlocked("drawer closure interrupted", category="motion_stalled")
+        self.refresh("after drawer close")
+        end = vision.rail(self.frame, roof, level)
+        self.verify_goal(
+            goal,
+            None if end is None else bool(abs(end[1] - closed[1]) < 0.008),
+            handle=end,
+            standalone=standalone,
+        )
+
+    def _measure_microwave_closed_edge(self, scene: Scene, hinge: np.ndarray) -> int:
+        dx, dy = scene.x - hinge[0], scene.y - hinge[1]
+        edge = (
+            (dx > 0.10)
+            & (dx < 0.23)
+            & (abs(dy) < 0.035)
+            & (scene.h > 0.07)
+            & (scene.h < 0.22)
+            & (scene.red < 100)
+        )
+        return int(edge.sum())
+
+    def _execute_hinged_door_close(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        bot = self.bot
+        target_role = goal.subject.role
+        standalone = target_role not in self.fixtures
+        if standalone:
+            scene = Scene(self.frame)
+            try:
+                fixture = door.measure_oven(scene)
+                _ = door.door_angle(scene, fixture)
+                self.fixtures[target_role] = fixture
+            except Unresolved:
+                # Open door edge not detected: distinguish already-closed door vs missing/occluded oven
+                upper = scene.room & (scene.h > 0.185) & (scene.h < 0.23) & (scene.red < 103)
+                if int(np.count_nonzero(upper)) < 100:
+                    raise SolverBlocked(
+                        "microwave roof not visible for standalone close",
+                        category="insufficient_evidence",
+                        alternatives=("rescan", "observe"),
+                    ) from None
+                top = float(np.median(scene.z[upper]))
+                body = scene.xyz[upper & (abs(scene.z - top) < 0.002) & (scene.y > 0.23)]
+                if len(body) < 500:
+                    raise SolverBlocked(
+                        "microwave body occluded for standalone close",
+                        category="insufficient_evidence",
+                        alternatives=("rescan", "observe"),
+                    ) from None
+                low = np.quantile(body, 0.004, axis=0)
+                hinge = np.array([float(low[0]), float(low[1])])
+                edge_pts = self._measure_microwave_closed_edge(scene, hinge)
+                if edge_pts > 80:
+                    self.verify_goal(
+                        goal,
+                        True,
+                        diagnosis="already_closed",
+                        edge_points=edge_pts,
+                        standalone=True,
+                    )
+                    return
+                raise SolverBlocked(
+                    "microwave door angle unresolved (occluded or ambiguous state)",
+                    category="insufficient_evidence",
+                    alternatives=("rescan", "observe"),
+                    evidence={"edge_points": edge_pts},
+                ) from None
+        else:
+            fixture = self.fixtures[target_role]
+
+        self.invalidate_role(
+            target_role,
+            reason="hinged_door_close",
+            clear_binding=False,
+            preserve_containment=True,
+        )
+        door.close_door(bot, fixture)
+        self.refresh("withdraw from door")
+        seen = Scene(self.frame)
+        edge_pts = self._measure_microwave_closed_edge(seen, fixture.hinge)
+        self.verify_goal(goal, bool(edge_pts > 80), edge_points=edge_pts, standalone=standalone)
+
+    def _execute_rotary_dial_activate(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        bot = self.bot
+        scene = Scene(self.frame)
+        stove = scene.stove()
+        self.measure(goal.subject.role, "dial", stove.dial, 0.01)
+        if not scene.lit(stove.burner):
+            kitchen.activate(bot, stove)
+        self.refresh("dial activated")
+        seen = Scene(self.frame)
+        final = seen.stove()
+        angle = (final.yaw - stove.yaw + np.pi / 2) % np.pi - np.pi / 2
+        self.verify_goal(
+            goal, bool((angle > 0.3 or scene.lit(stove.burner)) and seen.lit(stove.burner)), angle_rad=angle
+        )
+
+    def _execute_corridor_push(self, candidate: SkillCandidate) -> None:
+        goal = candidate.primary_goal
+        bot = self.bot
+        scene = Scene(self.frame)
+        plates = scene.plates()
+        if len(plates) != 1:
+            raise SolverBlocked("unbound plate", category="insufficient_evidence", alternatives=("rescan",))
+        start = plates[0].xy
+        target_xy = push_along_corridor(bot, scene)
+        end = plate_center(bot)
+        delta = end - start
+        self.verify_goal(
+            goal,
+            bool(delta @ (target_xy - start) > 0 and np.linalg.norm(end - target_xy) < 0.06),
+            displacement=delta,
+            residual=end - target_xy,
+            observed_at=bot.steps,
+        )
+        self.refresh("push complete")
+
+    # ------------------------------------------------------------------
+    # Constraint-driven dispatch & backtracking loop
+    # ------------------------------------------------------------------
+
+    def _execute_generic_block_transfer(self, candidate: SkillCandidate) -> None:
+        """Cross-platform (MuJoCo / ManiSkill 3 / Panda / IIWA / UR5e) block transfer via shared component."""
+        from .calibration import execute_mobile_transfer, execute_shared_block_transfer
+
+        goal = candidate.primary_goal
+        if self.capability.supports("mobile_base"):
+            ok = execute_mobile_transfer(self.bot)
+            evidence = dict(verdict=True if ok else None, camera="mobile_rgbd",
+                            diagnosis="confirmed" if ok else "mobile_transfer_unresolved")
+        elif hasattr(self.bot, "drive") and hasattr(self.bot, "hold_arm"):
+            evidence = execute_shared_block_transfer(
+                self.bot,
+                self.frame,
+                guide=self.bot.guide if goal.target.role=="square_socket" else None,
+                target_zone=self.bot.target_zone,
+                half_height=self.bot.half_height,
+                settle_ticks=getattr(self.bot, "settle_ticks", 10),
+                target_radius=getattr(self.bot, "target_radius", 0.03),
+            )
+        elif hasattr(self.bot, "execute_block_transfer"):
+            evidence = self.bot.execute_block_transfer(goal, self.frame)
+        else:
+            raise SolverBlocked(
+                "embodiment bot does not expose generic block transfer primitives",
+                category="capability_missing",
+            )
+        self.frame = self.bot.observe()
+        self.frame_step = self.bot.steps
+        self.verify_goal(
+            goal,
+            evidence.get("verdict"),
+            diagnosis=evidence.get("diagnosis"),
+            evidence_source=evidence.get("camera", "bench"),
+            **{k: v for k, v in evidence.items() if k not in ("verdict", "diagnosis")},
+        )
+
+    def _execute_dual_arm_handover(self, candidate: SkillCandidate) -> None:
+        """Cross-platform dual-arm handover via shared component (un-clamped visual/drift + multi-cue support)."""
+        from .calibration import execute_shared_dual_arm_handover
+
+        goal = candidate.primary_goal
+        if hasattr(self.bot, "drive") and hasattr(self.bot, "hold_arm"):
+            evidence = execute_shared_dual_arm_handover(
+                self.bot,
+                self.frame,
+                handover_zone=self.bot.handover_zone,
+                half_height=self.bot.half_height,
+                settle_ticks=getattr(self.bot, "settle_ticks", 10),
+                receiver_approach_offset=getattr(self.bot, "receiver_approach_offset", None),
+                spoof_receiver_aperture=getattr(self.bot, "spoof_receiver_aperture", None),
+                drop_primary_probe_frame=bool(getattr(self.bot, "drop_primary_probe_frame", False)),
+                receiver_loose_grip=bool(getattr(self.bot, "receiver_loose_grip", False)),
+                receiver_probe_stroke_limit_m=getattr(
+                    self.bot, "receiver_probe_stroke_limit_m", None
+                ),
+            )
+        elif hasattr(self.bot, "execute_dual_arm_handover"):
+            evidence = self.bot.execute_dual_arm_handover(goal, self.frame)
+        else:
+            raise SolverBlocked(
+                "embodiment bot does not expose dual_arm_handover primitives",
+                category="capability_missing",
+            )
+        self.frame = self.bot.observe()
+        self.frame_step = self.bot.steps
+        self.verify_goal(
+            goal,
+            evidence.get("verdict"),
+            diagnosis=evidence.get("diagnosis"),
+            evidence_source=evidence.get("camera", "bench"),
+            **{k: v for k, v in evidence.items() if k not in ("verdict", "diagnosis")},
+        )
+
+    def _dispatch_skill(self, candidate: SkillCandidate) -> None:
+        handlers = {
+            "package_transfer": self._execute_package_transfer,
+            "package_tilted_transfer": self._execute_package_tilted_transfer,
+            "rim_transfer": self._execute_rim_transfer,
+            "mug_rim_transfer": self._execute_mug_rim_transfer,
+            "mug_handle_transfer": self._execute_mug_handle_transfer,
+            "pot_handle_transfer": self._execute_pot_handle_transfer,
+            "bottle_neck_transfer": self._execute_bottle_neck_transfer,
+            "edge_slot_insertion": self._execute_edge_slot_insertion,
+            "handle_cavity_insertion": self._execute_handle_cavity_insertion,
+            "prismatic_drawer_open": self._execute_prismatic_drawer_open,
+            "prismatic_drawer_close": self._execute_prismatic_drawer_close,
+            "hinged_door_close": self._execute_hinged_door_close,
+            "rotary_dial_activate": self._execute_rotary_dial_activate,
+            "corridor_push": self._execute_corridor_push,
+            "generic_block_transfer": self._execute_generic_block_transfer,
+            "guided_block_insertion": self._execute_generic_block_transfer,
+            "dual_arm_handover": self._execute_dual_arm_handover,
+        }
+        fn = handlers.get(candidate.skill.name)
+        if fn is None:
+            raise SolverBlocked(
+                f"no executor registered for skill {candidate.skill.name}",
+                category="capability_missing",
+            )
+        try:
+            contract = candidate.execution_contract(self.capability)
+        except ValueError as exc:
+            raise SolverBlocked(str(exc), category="capability_missing") from exc
+        start = self.bot.steps
+        if self.bot.limit - start < contract["min_remaining_ticks"]:
+            raise SolverBlocked("insufficient skill budget", category="budget_exhausted")
+        self.bot.event("skill_entry", skill=candidate.skill.name, contract=contract,
+                       position=self.bot.p, remaining=self.bot.limit - start)
+        effects = {}
+        reason = None
+        try:
+            self._payload_radius = None
+            if candidate.skill.name == "mug_rim_transfer":
+                self._payload_radius = .155
+            elif candidate.primary_goal.relation in ("right_of", "left_of"):
+                if candidate.primary_goal.subject.role in ("chocolate_pudding", "butter"):
+                    self._payload_radius = .09
+            fn(candidate)
+            effects = candidate.fresh_effects(
+                self.scene.facts, self.completed, start=start, stop=self.bot.steps
+            )
+            if not effects:
+                raise SolverBlocked(
+                    "skill returned without a current effect witness",
+                    category="insufficient_evidence", evidence={"recoverable": False},
+                )
+        except (Blocked, SolverBlocked, Unresolved, ReleaseUnconfirmed) as exc:
+            reason = str(exc)
+            raise
+        finally:
+            self._payload_radius = None
+            self.bot.event("skill_exit", skill=candidate.skill.name, position=self.bot.p,
+                           elapsed_ticks=self.bot.steps - start, remaining=self.bot.limit - self.bot.steps,
+                           witnesses=effects, stop_reason=reason)
+
+    def advance(self, pending: list[GoalSpec]) -> None:
+        if self.bot.limit - self.bot.steps < 50:
+            raise SolverBlocked("insufficient step budget", category="budget_exhausted")
+        scene_hints = self._compute_scene_hints(pending)
+        decision = self.registry.select_candidates(
+            pending,
+            set(self.completed),
+            self.goal,
+            self.capability,
+            scene_hints=scene_hints,
+            successor_lookahead=self.successor_lookahead,
+        )
+        if decision is None:
+            raise SolverBlocked(
+                "no feasible skill candidate for remaining goals",
+                category="capability_missing",
+                evidence={"pending": [g.key for g in pending]},
+            )
+        self.bot.event("candidate_ranking", **decision.to_event())
+
+        # Try top-ranked candidate, backtracking across ranked alternatives if a
+        # geometric/pre-contact conflict occurs before irreversible state change.
+        last_error: SolverBlocked | None = None
+        for idx, cand in enumerate(decision.ranked):
+            steps_before = self.bot.steps
+            self.bot.event(
+                "skill",
+                skill=cand.skill.name,
+                requires=cand.skill.preconditions,
+                propose=cand.skill.propose,
+                effects=cand.skill.effects,
+                predict=[g.key for g in cand.goals],
+                execute=cand.skill.name,
+                check=cand.skill.postcondition_check,
+                allowed_contacts=list(cand.skill.allowed_contacts),
+                successor_constraints=cand.successor_constraints,
+                remaining=self.bot.limit - self.bot.steps,
+                attempt_rank=idx,
+            )
+            try:
+                if cand.primary_goal.condition is not None:
+                    if not self._eval_goal_condition(cand.primary_goal.condition):
+                        self.skipped[cand.primary_goal.key] = self.bot.steps
+                        self.bot.event("condition_skipped", goal=cand.primary_goal.key)
+                        return
+                try:
+                    self._dispatch_skill(cand)
+                except (Blocked, SolverBlocked, Unresolved, ReleaseUnconfirmed):
+                    # An open command followed by an interrupted retreat is not
+                    # evidence that the payload is back at its original source.
+                    if (cand.primary_goal.verb == "place"
+                            and getattr(self.bot, "last_open_step", -1) > steps_before
+                            and not any(g.key in self.completed for g in cand.goals)):
+                        self.release_unknown = cand.primary_goal.key
+                    raise
+                self._clear_obstructed_view()
+                if self._explicit_protected_roles() and self.frame_step < self.bot.steps:
+                    self.refresh("protection at skill exit")
+                self._check_explicit_protections(stage=f"after:{cand.skill.name}")
+                return
+            except SolverBlocked as exc:
+                last_error = exc
+                # Only a pre-motion observation fault may resume at this decision.
+                key = cand.primary_goal.key
+                if (exc.category == "sensor_unavailable" and self.bot.steps == steps_before
+                        and not self.recovery_barrier() and key not in self.observation_retries):
+                    self.observation_retries.add(key)
+                    self.refresh("reacquire before dispatch")
+                    self.bot.event("resume_stage", goal=key, retained=dict(self.completed),
+                                   observed_at=self.frame_step, ticks=0)
+                    return
+                if exc.category == "protection_violated" or exc.evidence.get("recoverable") is False:
+                    raise
+                # Only backtrack automatically if no robot motion was issued yet and another alternative exists
+                if self.bot.steps == steps_before and idx + 1 < len(decision.ranked):
+                    nxt = decision.ranked[idx + 1]
+                    self.bot.event(
+                        "backtrack",
+                        failed_skill=cand.skill.name,
+                        failed_goal=cand.primary_goal.key,
+                        reason=str(exc),
+                        category=exc.category,
+                        next_skill=nxt.skill.name,
+                        next_goal=nxt.primary_goal.key,
+                        same_goal=([g.key for g in cand.goals] == [g.key for g in nxt.goals]),
+                    )
+                    continue
+                raise
+        if last_error is not None:
+            raise last_error
+
+    def execute(self) -> None:
+        if self.protection_losses or self.protection_gap:
+            raise SolverBlocked("prior protection loss", category="protection_violated")
+        self._check_explicit_protections(stage="before_execution")
+        max_iters = max(1, len(self.goal.goals) * 2 + 2)
+        for _ in range(max_iters):
+            pending = self.remaining()
+            if not pending:
+                break
+            self._check_retained_mugs("before_successor")
+            self.advance(pending)
+        self._check_retained_mugs("before_completion")
+        if self.masked_neighbors:
+            raise SolverBlocked("unresolved hidden cup", category="insufficient_evidence")
+        if self.remaining():
+            raise SolverBlocked(
+                "unresolved remaining goals",
+                category="search_exhausted",
+                evidence={"pending": [g.key for g in self.remaining()]},
+            )
+
+
+def solve_v5(
+    bot,
+    instruction: str,
+    author,
+    *,
+    lesson: RimRule | None = None,
+    capability: EmbodimentCapability | None = None,
+    registry: SkillRegistry | None = None,
+    require_explicit_park: bool = False,
+    allow_model_recovery: bool = True,
+    defer_rim_clearance_to_backtrack: bool = False,
+    defer_package_clearance_to_backtrack: bool = False,
+    landing_mode: str = "cond",
+    successor_lookahead: bool = True,
+) -> bool:
+    """Stage 5 execution loop: 1 opening call + at most 2 bounded feedback recovery calls."""
+    cap = capability or resolve_bot_capability(bot)
+    reg = registry or default_skill_registry()
+    frame = bot.observe()
+    if _missing_depth(frame):
+        bot.event("depth_missing", reason="opening view", retained={})
+        frame = bot.observe()
+        if _missing_depth(frame):
+            bot.event("stop_before_author", reason="opening_depth_unavailable", reads=2)
+            return False
+        bot.event("depth_reacquired", reason="opening view", observed_at=bot.steps)
+    session: SolverV5 | None = None
+    reason = ""
+    failure_category = ""
+    alternatives: tuple[str, ...] = ()
+    failure_evidence: dict[str, Any] = {}
+    seen_digests: set[str] = set()
+    max_turns = 3 if allow_model_recovery else 1
+    attempts_used = 0
+
+    from .author_backend import (
+        AuthorAttemptError,
+        AuthorTimeoutError,
+        sanitize_diagnostic,
+    )
+
+    prev_callback = getattr(author, "attempt_callback", None)
+    prior_monitor = getattr(bot, "after_control", None)
+    has_builtin_attempt_journal = hasattr(author, "attempt_callback")
+    if has_builtin_attempt_journal:
+        def _forward_attempt(rec: dict[str, Any]) -> None:
+            bot.event("author_attempt", **rec)
+            if prev_callback is not None:
+                prev_callback(rec)
+
+        author.attempt_callback = _forward_attempt
+
+    try:
+        for turn_id in range(max_turns):
+            if attempts_used >= max_turns:
+                bot.event("stop_budget_exhausted", attempts_used=attempts_used, max_attempts=max_turns)
+                return False
+            prompt = PROMPT_V5 if session is None else RECOVERY_PROMPT_V5
+            request = public_request(
+                instruction,
+                bot,
+                turn_id,
+                session.completed if session else {},
+                reason,
+                prompt,
+                capability=cap,
+            )
+            if session is not None or turn_id > 0:
+                request["failure_category"] = failure_category
+                request["alternatives"] = list(alternatives)
+                request["failure_evidence"] = dict(failure_evidence)
+                if session is not None:
+                    request["remaining_goals"] = [g.key for g in session.remaining()]
+                elif failure_evidence.get("conflict_report"):
+                    request["conflict_report"] = dict(failure_evidence["conflict_report"])
+
+            attempts_used += 1
+            local_attempt_id = f"local_t{turn_id}_a{attempts_used}"
+            if not has_builtin_attempt_journal:
+                bot.event(
+                    "author_attempt",
+                    attempt_id=local_attempt_id,
+                    phase="queued",
+                    status="queued",
+                    turn=turn_id,
+                    attempt_number=attempts_used,
+                    author_mode=getattr(author, "author_mode", "custom"),
+                    delivery_channel=getattr(author, "delivery_channel", "custom"),
+                )
+            try:
+                author_reply = author(request, session.frame if session else frame)
+            except (AuthorTimeoutError, AuthorAttemptError, TimeoutError, RuntimeError) as exc:
+                rec = getattr(exc, "attempt_record", None)
+                safe_msg = sanitize_diagnostic(str(exc))
+                if not has_builtin_attempt_journal:
+                    bot.event(
+                        "author_attempt",
+                        attempt_id=local_attempt_id,
+                        phase="finished",
+                        status="timed_out" if isinstance(exc, TimeoutError) else "failed",
+                        turn=turn_id,
+                        attempt_number=attempts_used,
+                        timed_out=isinstance(exc, TimeoutError),
+                        delivery_uncertain=isinstance(exc, TimeoutError),
+                        usage=None,
+                        usage_status="missing",
+                        usage_unknown=True,
+                        audit_evidence_complete=False,
+                        zero_violation_certified=False,
+                        sanitized_error=safe_msg,
+                    )
+                bot.event(
+                    "author_error",
+                    turn=turn_id,
+                    attempts_used=attempts_used,
+                    max_attempts=max_turns,
+                    timed_out=bool(isinstance(exc, TimeoutError) or getattr(exc, "timed_out", False)),
+                    rate_limited=bool(getattr(exc, "rate_limited", False)),
+                    delivery_uncertain=bool(
+                        isinstance(exc, TimeoutError) or getattr(exc, "delivery_uncertain", True)
+                    ),
+                    audit_missing=bool(getattr(exc, "audit_missing", False)),
+                    isolation_violation=bool(getattr(exc, "isolation_violation", False)),
+                    sanitized_error=safe_msg,
+                    attempt_id=rec.get("attempt_id") if isinstance(rec, dict) else None,
+                )
+                # Do NOT blindly retry failed/timed-out/delivery-uncertain model requests!
+                bot.event("stop_author_error", turn=turn_id, attempts_used=attempts_used, reason=safe_msg)
+                return False
+
+            if isinstance(author_reply, tuple) and len(author_reply) == 2:
+                code, meta = author_reply
+            else:
+                code, meta = author_reply, {}
+            if not has_builtin_attempt_journal:
+                bot.event(
+                    "author_attempt",
+                    attempt_id=local_attempt_id,
+                    phase="finished",
+                    status="succeeded",
+                    turn=turn_id,
+                    attempt_number=attempts_used,
+                    author_mode=meta.get("author_mode", getattr(author, "author_mode", "custom")),
+                    delivery_channel=meta.get("delivery_channel", getattr(author, "delivery_channel", "custom")),
+                    usage=meta.get("usage") or None,
+                    usage_status="recorded" if meta.get("usage") else "missing",
+                    usage_unknown=not bool(meta.get("usage")),
+                )
+            bot.event("proposal", **request, code=code, author_meta=meta)
+
+            try:
+                if session is None:
+                    ver = verify_program(code, instruction, skill_checker=reg, capability=cap)
+                    bot.event("verification", **ver.to_dict())
+                    if not ver.ok_to_execute or ver.plan is None:
+                        non_recoverable = ver.skill_status == "missing_skill" or ver.error_category in (
+                            "missing_skill",
+                            "unresolvable_binding",
+                            "unsupported_action",
+                            "contradiction",
+                        )
+                        cat = (
+                            ver.error_category or ("missing_skill" if ver.skill_status == "missing_skill" else "invalid_program")
+                            if non_recoverable
+                            else "semantic_conflict"
+                        )
+                        alts: tuple[str, ...] = () if non_recoverable else ("revise_program",)
+                        raise SolverBlocked(
+                            ver.summary_error(),
+                            category=cat,
+                            alternatives=alts,
+                            evidence={
+                                "skill_status": ver.skill_status,
+                                "error_category": ver.error_category,
+                                "resolution": ver.resolution,
+                                "conflict_report": ver.conflict_report,
+                                "permission_errors": list(ver.permission_errors),
+                                "coverage_errors": list(ver.coverage_errors),
+                                "missing_skills": list(ver.missing_skills),
+                                "recoverable": not non_recoverable,
+                            },
+                        )
+                    plan = ver.plan
+                    bot.event("program", **plan.to_dict())
+                    session = SolverV5(
+                        bot,
+                        plan,
+                        frame,
+                        lesson=lesson,
+                        registry=reg,
+                        capability=cap,
+                        require_explicit_park=require_explicit_park,
+                        defer_rim_clearance_to_backtrack=defer_rim_clearance_to_backtrack,
+                        defer_package_clearance_to_backtrack=defer_package_clearance_to_backtrack,
+                        landing_mode=landing_mode,
+                        successor_lookahead=successor_lookahead,
+                    )
+                    session.check_opening_protection()
+                    if session.protected_baselines and hasattr(bot, "after_control"):
+                        def monitor():
+                            session.monitor_control()
+                            if prior_monitor is not None:
+                                prior_monitor()
+                        bot.after_control = monitor
+                    # Open gripper briefly at episode start unless starting directly with open-bin package pickup or non-LIBERO bench
+                    first_target = plan.goals[0].target.role if plan.goals[0].target else ""
+                    first_verb = plan.goals[0].verb
+                    if (
+                        hasattr(bot, "open")
+                        and first_target not in ("basket", "target_zone", "secondary_arm")
+                        and first_verb not in ("turn_on", "handover")
+                    ):
+                        bot.open(5)
+                else:
+                    ver = verify_program(
+                        code,
+                        instruction,
+                        skill_checker=reg,
+                        capability=cap,
+                        completed=session.completed,
+                        is_recovery=True,
+                    )
+                    bot.event("recovery_verification", **ver.to_dict())
+                    if not ver.ok_to_execute or ver.plan is None:
+                        raise SolverBlocked(
+                            f"invalid recovery program: {ver.summary_error()}",
+                            category="invalid_recovery",
+                            alternatives=(),
+                        )
+                    new_plan = ver.plan
+                    if not set(new_plan.protect).issubset(session.goal.protect):
+                        raise SolverBlocked("cannot establish a new baseline after motion",
+                                            category="invalid_recovery")
+                    # Apply observation/rescan directives AND update session frames & stale bindings!
+                    for cam in new_plan.observe_cameras:
+                        obs_frame = bot.observe(cam)
+                        session.aux_frames[cam] = obs_frame
+                        if cam == "agentview":
+                            session.frame = obs_frame
+                            session.frame_step = bot.steps
+                        valid_px = 0
+                        if hasattr(obs_frame, "xyz"):
+                            pts = obs_frame.xyz.reshape(-1, 3)
+                            valid_px = int(np.count_nonzero(np.linalg.norm(pts, axis=1) > 1e-4))
+                        bot.event(
+                            "recovery_observe_updated",
+                            camera=cam,
+                            step=bot.steps,
+                            valid_depth_pixels=valid_px,
+                        )
+                    if new_plan.rescan_ticks is not None:
+                        session._check_retained_mugs("before_rescan")
+                        if bot.limit - bot.steps < new_plan.rescan_ticks + 50:
+                            raise SolverBlocked("insufficient rescan budget", category="budget_exhausted")
+                        bot.hold(new_plan.rescan_ticks)
+                        session.refresh("model rescan")
+                        # Invalidate stale bindings for pending goals so retry re-binds from fresh RGB-D
+                        for g in session.remaining():
+                            session.invalidate_role(g.subject.label, reason="model_rescan")
+                        bot.event(
+                            "recovery_rescan_updated",
+                            ticks=new_plan.rescan_ticks,
+                            frame_step=session.frame_step,
+                        )
+                    # Merge recovery directives & remaining goals while preserving completed goals!
+                    done_goals = tuple(
+                        g for g in session.goal.goals
+                        if g.key in session.completed or g.legacy_key in session.completed
+                    )
+                    merged_goals = done_goals + tuple(
+                        g for g in new_plan.goals if g.key not in {d.key for d in done_goals}
+                    )
+                    session.goal = ProgramPlan(
+                        instruction=new_plan.instruction,
+                        goals=merged_goals,
+                        ordered=new_plan.ordered,
+                        causal_edges=tuple(dict.fromkeys((*session.goal.causal_edges, *new_plan.causal_edges))),
+                        directives=new_plan.directives,
+                        clearance_m=max(session.goal.clearance_m, new_plan.clearance_m),
+                        preferred_order=new_plan.preferred_order or session.goal.preferred_order,
+                        avoid_sides={**session.goal.avoid_sides, **new_plan.avoid_sides},
+                        grasp_sides={**session.goal.grasp_sides, **new_plan.grasp_sides},
+                        approaches={**session.goal.approaches, **new_plan.approaches},
+                        park_roles=tuple(dict.fromkeys((*session.goal.park_roles, *new_plan.park_roles))),
+                        rescan_ticks=new_plan.rescan_ticks,
+                        observe_cameras=new_plan.observe_cameras,
+                        protect=tuple(dict.fromkeys((*session.goal.protect, *new_plan.protect))),
+                        is_recovery=True,
+                    )
+                    bot.event(
+                        "recovery_plan_applied",
+                        directives=[d.to_dict() for d in new_plan.directives],
+                        remaining_goals=[g.key for g in new_plan.goals],
+                        preserved_completed=dict(session.completed),
+                    )
+
+                session.execute()
+                bot.event("stop", completed=session.completed)
+                return True
+            except (Blocked, SolverBlocked, Unresolved, ReleaseUnconfirmed) as exc:
+                if isinstance(exc, SolverBlocked):
+                    reason = str(exc)
+                    failure_category = exc.category
+                    alternatives = exc.alternatives
+                    failure_evidence = exc.evidence
+                    digest = exc.digest
+                else:
+                    reason = str(exc)
+                    failure_category = "insufficient_evidence"
+                    alternatives = ("rescan", "observe")
+                    failure_evidence = {}
+                    digest = hashlib.sha256(f"unresolved:{reason}".encode()).hexdigest()[:16]
+
+                bot.event(
+                    "blocked",
+                    reason=reason,
+                    category=failure_category,
+                    alternatives=list(alternatives),
+                    evidence=failure_evidence,
+                    digest=digest,
+                )
+                if session and (barrier := session.recovery_barrier()):
+                    bot.event("stop_recovery_barrier", reason=barrier, completed=dict(session.completed),
+                              lost=dict(session.protection_losses), unresolved=session.release_unknown)
+                    return False
+                # Stop cleanly on repeated failure with unchanged evidence, no recovery allowed, or terminal block
+                if (
+                    not allow_model_recovery
+                    or digest in seen_digests
+                    or not alternatives
+                    or failure_evidence.get("recoverable") is False
+                ):
+                    bot.event("stop_repeat_or_terminal", reason=reason, digest=digest)
+                    return False
+                seen_digests.add(digest)
+                if (session is not None and turn_id + 1 < max_turns and
+                        (session.frame_step < bot.steps or failure_category=="insufficient_evidence")):
+                    # Refresh before constructing a recovery request. Its image
+                    # must not describe a payload that has since moved.
+                    try:
+                        session.refresh("post-action recovery evidence")
+                    except SolverBlocked as fault:
+                        bot.event("stop_recovery_barrier", reason=fault.category)
+                        return False
+        return False
+    finally:
+        if hasattr(bot, "after_control"):
+            bot.after_control = prior_monitor
+        if has_builtin_attempt_journal:
+            author.attempt_callback = prev_callback

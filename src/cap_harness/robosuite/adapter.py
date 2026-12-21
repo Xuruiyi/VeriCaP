@@ -34,7 +34,7 @@ from cap_harness.panda_tools import (
     calibrated_tools,
 )
 from cap_harness.progress import bounded_reference, progress_index
-from cap_harness.robosuite.codec import RobosuiteActionCodec
+from cap_harness.robosuite.codec import RobosuiteActionCodec, arm_spec, channel_counts, opening
 from cap_harness.robosuite.registry import RobosuiteTaskMetadata, RobosuiteTaskRegistry
 
 PANDA_JOINT_NAMES = tuple(f"panda_joint{i}" for i in range(1, 8))
@@ -137,9 +137,19 @@ class RobosuiteAdapter:
             transforms["secondary"] = self._primary_from_secondary()
             links["secondary"] = "panda_hand_2"
             joint_names["secondary"] = tuple(f"{name}_2" for name in PANDA_JOINT_NAMES)
+        model = "panda" if len(self.arms) == 1 else "dual_panda"
+        specs = self.arm_specs
+        if specs and any(name != "Panda" for name in self.metadata.robots):
+            model = "_".join(self.metadata.robots)
+            joint_names = {arm: spec.joints for arm, spec in specs.items()}
+            links = {
+                arm: robot.robot_model.eef_name
+                for arm, robot in zip(self.arms, self._require_env().robots, strict=True)
+            }
         return RobotPlanningContext(
             embodiment=self.embodiment,
-            model="panda" if len(self.arms) == 1 else "dual_panda",
+            arm_specs=specs,
+            model=model,
             joint_names=joint_names,
             base_transforms=transforms,
             end_effector_links=links,
@@ -306,7 +316,7 @@ class RobosuiteAdapter:
     @staticmethod
     def _arm_has_gripper(robot: Any) -> bool:
         """Whether the robot exposes a controllable gripper actuator."""
-        return robot.action_dim == 8
+        return bool(channel_counts(robot)[1])
 
     @staticmethod
     def _body_transform(sim: Any, name: str) -> np.ndarray:
@@ -369,16 +379,27 @@ class RobosuiteAdapter:
         if self._auxiliary_frame is None or self._auxiliary_frame[0] != self._elapsed_steps:
             sim = self._require_env().sim
             capture = sim.render(width=self.camera_width, height=self.camera_height, camera_name=name, depth=True)
-            self._auxiliary_frame = self._elapsed_steps, self._camera_observation(name, image_depth=capture)
+            self._auxiliary_frame = (
+                self._elapsed_steps,
+                self._camera_observation(name, image_depth=capture),
+            )
         return self._auxiliary_frame[1]
 
     def _measured_gripper(self, index: int) -> float:
         env = self._require_env()
         robot = env.robots[index]
         qpos = np.asarray(env.sim.data.qpos[self._gripper_qpos_indexes(robot)])
-        if qpos.size == 0:
-            return 1.0
-        return float(np.clip(qpos[0] / 0.04, 0.0, 1.0))
+        return opening(robot, qpos)
+
+    @property
+    def arm_specs(self):
+        robots = self._require_env().robots
+        if not all(hasattr(robot, "robot_model") for robot in robots):
+            return None
+        return {
+            arm: arm_spec(robot, self.control_period_s, self.BASE_FRAME)
+            for arm, robot in zip(self.arms, robots, strict=True)
+        }
 
     def get_robot_state(self) -> RobotState:
         env = self._require_env()
@@ -386,6 +407,7 @@ class RobosuiteAdapter:
         velocities: dict[str, np.ndarray] = {}
         poses: dict[str, Pose] = {}
         grippers: dict[str, float] = {}
+        specs = self.arm_specs
         for index, arm in enumerate(self.arms):
             robot = env.robots[index]
             # Simulator bridge requires native state unavailable through its public API.
@@ -404,7 +426,13 @@ class RobosuiteAdapter:
             end_effector_poses=poses,
             gripper_positions=grippers,
             base_frame=self.BASE_FRAME,
-            joint_names=dict.fromkeys(self.arms, PANDA_JOINT_NAMES),
+            joint_names={
+                arm: specs[arm].joints
+                if specs and self.metadata.robots[i] != "Panda"
+                else PANDA_JOINT_NAMES
+                for i, arm in enumerate(self.arms)
+            },
+            arm_specs=specs,
             timestamp_s=self.current_time_s,
             embodiment=self.embodiment,
         )
@@ -602,6 +630,7 @@ class RobosuiteAdapter:
                             if tracked else values[waypoint]),
                     gripper_position=(None if grippers is None else float(grippers[arm][waypoint])),
                     embodiment=self.embodiment,
+                    arm_spec=(state.arm_specs or {}).get(arm),
                 )
                 for arm, values in positions.items()
             }
@@ -711,6 +740,7 @@ class RobosuiteAdapter:
                         "joint_position",
                         self._joint_targets.get(arm, state.joint_positions[arm]),
                         normalized[arm],
+                        arm_spec=(state.arm_specs or {}).get(arm),
                     )
                     for arm in self.arms
                 }
@@ -764,6 +794,7 @@ class RobosuiteAdapter:
                                 arm, self.get_robot_state().joint_positions[arm]
                             ),
                             numeric,
+                            arm_spec=(self.arm_specs or {}).get(arm),
                             embodiment=self.embodiment,
                         )
                     }
@@ -891,6 +922,7 @@ class RobosuiteAdapter:
             },
             gripper_positions={arm: state.gripper_positions[arm]},
             base_frame=self.SECONDARY_BASE_FRAME,
+            arm_specs={arm:state.arm_specs[arm]} if state.arm_specs else None,
             joint_names={arm: state.joint_names[arm]},
             timestamp_s=state.timestamp_s,
             embodiment=self.embodiment,

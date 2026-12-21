@@ -1,0 +1,66 @@
+(define (problem LIBERO_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language Put the butter on the plate)
+    (:regions
+      (plate_region
+          (:target main_table)
+          (:ranges (
+              (0.04 0.01 0.06 0.03)
+            )
+          )
+      )
+      (akita_black_bowl_region
+          (:target main_table)
+          (:ranges (
+              (-0.24 0.20 -0.22 0.22)
+            )
+          )
+      )
+      (butter_region
+          (:target main_table)
+          (:ranges (
+              (-0.06 0.16 -0.04 0.18)
+            )
+          )
+      )
+      (cabinet_region
+          (:target main_table)
+          (:ranges (
+              (-0.34 -0.30 -0.32 -0.28)
+            )
+          )
+          (:yaw_rotation (
+              (3.141592653589793 3.141592653589793)
+            )
+          )
+      )
+    )
+
+  (:fixtures
+    main_table - table
+    wooden_cabinet_1 - wooden_cabinet
+  )
+
+  (:objects
+    akita_black_bowl_1 - akita_black_bowl
+    butter_1 - butter
+    plate_1 - plate
+  )
+
+  (:obj_of_interest
+    butter_1
+    plate_1
+  )
+
+  (:init
+    (On akita_black_bowl_1 main_table_akita_black_bowl_region)
+    (On plate_1 main_table_plate_region)
+    (On butter_1 main_table_butter_region)
+    (On wooden_cabinet_1 main_table_cabinet_region)
+  )
+
+  (:goal
+    (And (On butter_1 plate_1))
+  )
+
+)

@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .kitchen_vision import Scene, Unresolved
-from .motion import cartesian_path
+from .motion import cartesian_path, release_for_retreat
 
 OPEN_Y = np.pi / 2
 OPEN_X = np.pi
@@ -44,6 +44,7 @@ def pinch(bot, p, R, *, approach=0.086):
     goto(bot, high, R)
     goto(bot, p, R, 0.004)
     bot.hold(3)
+    bot.empty_opening = getattr(bot, "width", None)
     bot.close(18)
     bot.event("pinch", width=bot.width, p=bot.p, target=p)
     if bot.width < 0.04:
@@ -54,7 +55,8 @@ def pinch(bot, p, R, *, approach=0.086):
 
 def let_go(bot, retreat, R):
     bot.hold(4)
-    bot.open(18)
+    if not release_for_retreat(bot, empty=getattr(bot, "empty_opening", None), ticks=18):
+        raise Unresolved("release opening unconfirmed")
     goto(bot, retreat, R, 0.005, contact=0.009)
     bot.hold(7)
 

@@ -57,12 +57,17 @@ def handle_arc(start, depth, rise, angles_deg):
     return np.asarray(points)
 
 
-def exposed_handle(scene, entry, floor):
-    """Confirm a narrow yellow handle with space to engage from below."""
+def exposed_handle(scene, entry, floor, *, color_key="yellow"):
+    """Confirm an exposed mug handle with space to engage from below (yellow, white, or red)."""
     near = (abs(scene.x - entry[0]) < 0.047) & (abs(scene.y - entry[1]) < 0.047)
-    yellow = (scene.red > scene.blue + 35) & (scene.green > scene.blue + 25)
+    if color_key == "white":
+        color_mask = (scene.red > 80) & (scene.green > 80) & (scene.blue > 80) & (abs(scene.red - scene.blue) < 35)
+    elif color_key == "red":
+        color_mask = (scene.red > 75) & (scene.red > scene.blue + 25)
+    else:
+        color_mask = (scene.red > scene.blue + 35) & (scene.green > scene.blue + 25)
     level = (scene.z > floor + 0.008) & (scene.z < floor + 0.103)
-    pts = require(scene.xyz[near & yellow & level], 40, "cup handle obscured")
+    pts = require(scene.xyz[near & color_mask & level], 40, "cup handle obscured")
     lo, hi = bounds(pts, 0.02)
     center = (hi + lo) / 2
     if (
@@ -111,10 +116,10 @@ def oven_cup(bot, scene, _index):
     close_door(bot, oven)
 
 
-def raise_handle(bot, oven, entry, exit_rotation):
+def raise_handle(bot, oven, entry, exit_rotation, *, approach_pitch=80.0, yaw=0.0, angles=(9., 18., 27., 36., 44.)):
     # Use a closed pair of fingers below the exposed lower bar. Follow
     # the handle's arc as the mug rolls over the far side of the base.
-    inward = turn("x", 80.0) @ down(0.0)
+    inward = turn("z", yaw) @ turn("x", approach_pitch) @ down(0.0)
     floor = oven.shelf[2]
     start = np.array([entry[0], entry[1] - 0.012, floor + 0.011])
     outer = start - [0.0, 0.068, 0.0]
@@ -125,7 +130,7 @@ def raise_handle(bot, oven, entry, exit_rotation):
     goto(bot, start, inward, 0.003, contact=0.006)
     # The measured cup-to-handle span and finger pad offset give a
     # nominal rolling radius of 94 mm and a 14 mm vertical offset.
-    points = handle_arc(start, 0.094, 0.014, [9.0, 18.0, 27.0, 36.0, 44.0])
+    points = handle_arc(start, 0.094, 0.014, angles)
     bot.event("lower_handle", initial=start, points=points)
     for point in points:
         reached = bot.move(point, inward, speed=0.0018, tol=0.0015, max_steps=35)
@@ -202,3 +207,22 @@ def run(bot, index):
     if index != 2:
         raise ValueError("unexpected task")
     execute(bot, index, oven_cup)
+
+
+def seat_handle(bot, oven, low, high, edge, exit_rotation, pitch, yaw):
+    """Seat an exposed loop from the front without hooking underneath it."""
+    axis = turn("z", yaw) @ turn("x", pitch) @ down(0.0)
+    # The lower end of the bar is above the sill. Stay on its outer face.
+    center = (low + high) / 2
+    center[2] = max(low[2] + .009, center[2] - .012)
+    outer = np.array([center[0], low[1] - .068, center[2]])
+    target = np.array([center[0], edge + .002, center[2]])
+    bot.event("handle_stroke", outer=outer, target=target)
+    bot.close(18)
+    goto(bot, above(outer, .14), axis, .005)
+    goto(bot, outer, axis, .004)
+    reached = bot.move(target, axis, speed=0.002, tol=0.0015, max_steps=60)
+    bot.event("handle_stroke_end", actual=bot.p, reached=reached)
+    goto(bot, outer, axis, 0.004)
+    goto(bot, above(outer, oven.top + 0.09), exit_rotation, 0.006)
+    bot.open()

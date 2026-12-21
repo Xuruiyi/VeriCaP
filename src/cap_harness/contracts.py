@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 import numpy as np
 
+from cap_harness.arm_spec import ArmSpec
 from cap_harness.errors import ApiError, ErrorCode
 
 DEFAULT_EMBODIMENT = "robosuite"
@@ -40,6 +41,19 @@ def _joint_dimension(embodiment: object) -> int:
         raise ValueError(
             f"unsupported embodiment {normalized!r}; expected one of: {supported}"
         ) from exc
+
+
+def _arm_dimension(embodiment, spec):
+    default = _joint_dimension(embodiment)
+    if spec is None:
+        return default
+    if (
+        not isinstance(spec, ArmSpec)
+        or embodiment != "robosuite"
+        or len(spec.joints) not in SUPPORTED_JOINT_DIMENSIONS
+    ):
+        raise ValueError("invalid Robosuite arm specification")
+    return len(spec.joints)
 
 
 def _bool(value: object, name: str) -> bool:
@@ -171,7 +185,7 @@ def _arm_vectors(
     value: Mapping[str, object] | object,
     name: str,
     *,
-    joint_dimension: int,
+    joint_dimension: int | Mapping[str, int],
 ) -> Mapping[str, np.ndarray]:
     source: Mapping[str, object]
     if isinstance(value, Mapping):
@@ -179,9 +193,19 @@ def _arm_vectors(
     else:
         source = {"primary": value}
     source = _mapping(source, name, allow_empty=False)
+    if isinstance(joint_dimension, Mapping) and set(source) != set(joint_dimension):
+        raise ValueError("arm specifications must match the state")
     return MappingProxyType(
         {
-            arm: _array(vector, f"{name}[{arm!r}]", shape=(joint_dimension,))
+            arm: _array(
+                vector,
+                f"{name}[{arm!r}]",
+                shape=(
+                    joint_dimension[arm]
+                    if isinstance(joint_dimension, Mapping)
+                    else joint_dimension,
+                ),
+            )
             for arm, vector in source.items()
         }
     )
@@ -345,9 +369,15 @@ class RobotState:
     timestamp_s: float | None = None
     embodiment: str = DEFAULT_EMBODIMENT
 
+    arm_specs: Mapping[str, ArmSpec] | None = None
+
     def __post_init__(self) -> None:
         embodiment = _non_empty_string(self.embodiment, "embodiment")
         joint_dimension = _joint_dimension(embodiment)
+        if self.arm_specs is not None:
+            specs = MappingProxyType(dict(self.arm_specs))
+            object.__setattr__(self, "arm_specs", specs)
+            joint_dimension = {arm: _arm_dimension(embodiment, spec) for arm, spec in specs.items()}
         positions = _arm_vectors(
             self.joint_positions,
             "joint_positions",
@@ -378,7 +408,9 @@ class RobotState:
                     f"expected {base_frame!r}"
                 )
 
-        if self.joint_names is None:
+        if self.joint_names is None and self.arm_specs is not None:
+            names = {arm: spec.joints for arm, spec in self.arm_specs.items()}
+        elif self.joint_names is None:
             names = {
                 arm: tuple(f"joint_{index}" for index in range(positions[arm].shape[0]))
                 for arm in arms
@@ -481,11 +513,13 @@ class ArmCommand:
     gripper_position: float | None = None
     embodiment: str = DEFAULT_EMBODIMENT
 
+    arm_spec: ArmSpec | None = None
+
     def __post_init__(self) -> None:
         if self.mode != "joint_position":
             raise ValueError("mode must be 'joint_position'")
         embodiment = _non_empty_string(self.embodiment, "embodiment")
-        joint_dimension = _joint_dimension(embodiment)
+        joint_dimension = _arm_dimension(embodiment, self.arm_spec)
         object.__setattr__(
             self,
             "target",
@@ -540,11 +574,11 @@ class Trajectory:
 
     def __post_init__(self) -> None:
         embodiment = _non_empty_string(self.embodiment, "embodiment")
-        joint_dimension = _joint_dimension(embodiment)
+        specs = getattr(self.expected_start, "arm_specs", None) or {}
         positions = _array(
             self.joint_positions,
             "joint_positions",
-            shape=(None, joint_dimension),
+            shape=(None, _arm_dimension(embodiment, specs.get(self.arm))),
         )
         if positions.shape[0] == 0:
             raise ValueError("joint_positions must contain at least one waypoint")
@@ -604,13 +638,13 @@ class SynchronizedTrajectory:
 
     def __post_init__(self) -> None:
         embodiment = _non_empty_string(self.embodiment, "embodiment")
-        joint_dimension = _joint_dimension(embodiment)
+        specs = getattr(self.expected_start, "arm_specs", None) or {}
         raw_positions = _mapping(self.joint_positions, "joint_positions", allow_empty=False)
         positions = {
             arm: _array(
                 value,
                 f"joint_positions[{arm!r}]",
-                shape=(None, joint_dimension),
+                shape=(None, _arm_dimension(embodiment, specs.get(arm))),
             )
             for arm, value in raw_positions.items()
         }
@@ -940,12 +974,28 @@ class RobotPlanningContext:
     # None is the legacy all-jaws contract. An empty tuple means fixed tools.
     controllable_gripper_arms: tuple[str, ...] | None = None
 
+    arm_specs: Mapping[str, ArmSpec] | None = None
+
     def __post_init__(self) -> None:
         embodiment = _non_empty_string(self.embodiment, "embodiment")
         joint_dimension = _joint_dimension(embodiment)
+        if self.arm_specs is not None:
+            specs = MappingProxyType(dict(self.arm_specs))
+            object.__setattr__(self, "arm_specs", specs)
+            joint_dimension = {arm: _arm_dimension(embodiment, spec) for arm, spec in specs.items()}
         raw_names = _mapping(self.joint_names, "joint_names", allow_empty=False)
+        if self.arm_specs is not None and set(self.arm_specs) != set(raw_names):
+            raise ValueError("arm specifications must match the planning context")
         names = {
-            arm: _string_tuple(value, f"joint_names[{arm!r}]", length=joint_dimension)
+            arm: _string_tuple(
+                value,
+                f"joint_names[{arm!r}]",
+                length=(
+                    joint_dimension[arm]
+                    if isinstance(joint_dimension, Mapping)
+                    else joint_dimension
+                ),
+            )
             for arm, value in raw_names.items()
         }
         if any(len(value) not in SUPPORTED_JOINT_DIMENSIONS for value in names.values()):
@@ -972,8 +1022,17 @@ class RobotPlanningContext:
         object.__setattr__(self, "base_transforms", MappingProxyType(transforms))
         object.__setattr__(self, "end_effector_links", MappingProxyType(links))
         enabled = self.controllable_gripper_arms
-        if enabled is not None and (not isinstance(enabled, tuple) or
-                                    not set(enabled) <= names.keys() or len(set(enabled)) != len(enabled)):
+        if self.arm_specs is not None:
+            inferred = tuple(k for k, v in self.arm_specs.items() if v.gripper_indices)
+            if enabled is None:
+                object.__setattr__(self, "controllable_gripper_arms", inferred)
+            elif set(enabled) != set(inferred):
+                raise ValueError("gripper channels do not match the installed tools")
+        if enabled is not None and (
+            not isinstance(enabled, tuple)
+            or not set(enabled) <= names.keys()
+            or len(set(enabled)) != len(enabled)
+        ):
             raise ValueError("controllable_gripper_arms must be a subset of the arm names")
 
     def can_grip(self, arm: str) -> bool:
@@ -1193,9 +1252,11 @@ class IKResult:
     diagnostics: Mapping[str, object] = field(default_factory=dict)
     embodiment: str = DEFAULT_EMBODIMENT
 
+    arm_spec: ArmSpec | None = None
+
     def __post_init__(self) -> None:
         embodiment = _non_empty_string(self.embodiment, "embodiment")
-        joint_dimension = _joint_dimension(embodiment)
+        joint_dimension = _arm_dimension(embodiment, self.arm_spec)
         ok = _validate_result_status(self.ok, self.error)
         joints = self.joint_positions
         if ok and joints is None:

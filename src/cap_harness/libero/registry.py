@@ -298,7 +298,7 @@ class LiberoSuiteRegistry:
 
     def get_init_states(self, task_ref: Any, task_id: int | None = None) -> Sequence[Any]:
         metadata = self.resolve(task_ref, task_id)
-        if metadata.suite_name == "libero_novel" and self._provided_benchmark_dict is None:
+        if metadata.suite_name in {"libero_novel", "libero_practice"} and self._provided_benchmark_dict is None:
             return ()
         key = (metadata.suite_name, metadata.task_id)
         if key in self._init_states_cache:
@@ -429,14 +429,14 @@ class LiberoSuiteRegistry:
             resolved_task_id = int(resolved_task_id)
         except (TypeError, ValueError) as exc:
             raise LiberoRegistryError(f"invalid LIBERO task id: {resolved_task_id!r}") from exc
-        if suite_name == "libero_novel" and self._provided_benchmark_dict is None:
+        if suite_name in {"libero_novel", "libero_practice"} and self._provided_benchmark_dict is None:
             # A seeded-only experimental extension. Never reinterpret a vendor suite or saved seed.
-            bddl = Path(__file__).parents[1] / "configs/libero_novel" / f"panel_{resolved_task_id}.bddl"
+            bddl = Path(__file__).parents[1] / "configs" / suite_name / f"panel_{resolved_task_id}.bddl"
             if not bddl.is_file():
-                raise LiberoRegistryError("unknown compositional holdout")
+                raise LiberoRegistryError(f"unknown seeded task in {suite_name}")
             return LiberoTaskMetadata(
                 suite_name=suite_name, task_id=resolved_task_id, task_name=bddl.stem,
-                family="novel", bddl_path=bddl, language=extract_language_from_bddl(bddl),
+                family=suite_name.removeprefix("libero_"), bddl_path=bddl, language=extract_language_from_bddl(bddl),
                 init_state_count=0,
             )
         return self._metadata(suite_name, resolved_task_id)

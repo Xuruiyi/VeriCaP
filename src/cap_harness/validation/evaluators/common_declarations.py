@@ -200,7 +200,7 @@ _STAGES = {
 }
 
 
-def common_declaration(scope, *, version=DECLARATION_VERSION):
+def common_declaration(scope, *, version=DECLARATION_VERSION, include_generated=True):
     """Return a fresh task declaration to freeze before its evaluation."""
     if version not in (1, DECLARATION_VERSION):
         raise ValueError(f"unsupported common declaration version {version}")
@@ -208,12 +208,131 @@ def common_declaration(scope, *, version=DECLARATION_VERSION):
         task = deepcopy(TASKS[scope])
     elif version == DECLARATION_VERSION and scope in _ADDED:
         task = deepcopy(_ADDED[scope])
+    elif version == DECLARATION_VERSION and scope == "libero-pro:libero_practice:0":
+        # Same objects as the two-can scene. The second can must now stay put.
+        from .libero40 import _basket
+
+        task = _basket("alphabet_soup", others="cream_cheese ketchup milk orange_juice butter tomato_sauce")
+    elif version == DECLARATION_VERSION and scope == "libero-pro:libero_practice:1":
+        # Only the bowl's sampling region moved. Keep the original opening obligation.
+        from .libero40 import ADDITIONAL_TASKS
+
+        task = deepcopy(ADDITIONAL_TASKS["libero-pro:libero_goal:3"])
+    elif version == DECLARATION_VERSION and scope == "libero-pro:libero_practice:2":
+        # Unscripted novel combination: cream cheese box placed onto plate, bowl protected.
+        from .libero40 import _contract
+
+        task = _contract(("on", "cream_cheese_1", "plate_1"), distractors=["akita_black_bowl_1"])
+    elif version == DECLARATION_VERSION and scope in (
+        "libero-pro:libero_practice:3",
+        "libero-pro:libero_practice:4",
+    ):
+        # Same-goal two-method mug transfer (clear vs rim-obstructed), protecting distractors.
+        from .libero40 import _contract
+
+        task = _contract(
+            ("on", "porcelain_mug_1", "plate_1"),
+            distractors=["red_coffee_mug_1", "chocolate_pudding_1"],
+        )
+    elif version == DECLARATION_VERSION and scope in (
+        "libero-pro:libero_practice:5",
+        "libero-pro:libero_practice:9",
+    ):
+        # Held-out / 5D butter->plate practice scenes, bowl protected.
+        from .libero40 import _contract
+
+        task = _contract(("on", "butter_1", "plate_1"), distractors=["akita_black_bowl_1"])
+    elif version == DECLARATION_VERSION and scope == "libero-pro:libero_practice:6":
+        # Held-out receiver-binding combination: moka pot placed onto plate (stove also present).
+        from .libero40 import _contract
+
+        task = _contract(("on", "moka_pot_1", "plate_1"))
+    elif version == DECLARATION_VERSION and scope in (
+        "libero-pro:libero_practice:7",
+        "libero-pro:libero_practice:8",
+        "libero-pro:libero_practice:10",
+    ):
+        # Stage 5D second-caller / new-layout cream_cheese->plate scenes, bowl protected.
+        from .libero40 import _contract
+
+        task = _contract(("on", "cream_cheese_1", "plate_1"), distractors=["akita_black_bowl_1"])
+    elif version == DECLARATION_VERSION and scope in (
+        "libero-pro:libero_practice:11",
+        "libero-pro:libero_practice:15",
+        "libero-pro:libero_practice:16",
+    ):
+        # Stage 5D / 5A-A3 cream_cheese->plate with wine_bottle + bowl protected.
+        from .libero40 import _contract
+
+        task = _contract(
+            ("on", "cream_cheese_1", "plate_1"),
+            distractors=["akita_black_bowl_1", "wine_bottle_1"],
+        )
+    elif version == DECLARATION_VERSION and scope in (
+        "libero-pro:libero_practice:12",
+        "libero-pro:libero_practice:13",
+    ):
+        # Stage 5D R3 second-caller butter->plate with wine_bottle + bowl protected.
+        from .libero40 import _contract
+
+        task = _contract(
+            ("on", "butter_1", "plate_1"),
+            distractors=["akita_black_bowl_1", "wine_bottle_1"],
+        )
+    elif version == DECLARATION_VERSION and scope == "libero-pro:libero_practice:14":
+        # Stage 5D R3 third-caller alphabet_soup->plate with wine_bottle + bowl protected.
+        from .libero40 import _contract
+
+        task = _contract(
+            ("on", "alphabet_soup_1", "plate_1"),
+            distractors=["akita_black_bowl_1", "wine_bottle_1"],
+        )
+    elif version == DECLARATION_VERSION and scope.startswith("dev-variant:"):
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+
+        reg_path_str = os.environ.get("VERICAP_DEV_DECLARATIONS", "")
+        if not reg_path_str:
+            raise ValueError(f"no dev-variant declaration registry configured for {scope}")
+        reg_path = Path(reg_path_str)
+        if not reg_path.is_file():
+            raise ValueError(f"missing dev-variant declaration registry: {reg_path}")
+        bundle = json.loads(reg_path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(bundle, dict)
+            or bundle.get("registry_kind") != "dev_variants_only"
+            or bundle.get("declaration_version") != DECLARATION_VERSION
+        ):
+            raise ValueError(f"invalid or version-mismatched dev-variant registry: {reg_path}")
+        decls = bundle.get("declarations")
+        if not isinstance(decls, dict):
+            raise ValueError(f"malformed dev-variant declarations table: {reg_path}")
+        raw = json.dumps(decls, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        if bundle.get("bundle_sha256") != actual_sha:
+            raise ValueError(f"dev-variant declaration registry SHA-256 mismatch: {reg_path}")
+        if scope not in decls:
+            raise ValueError(f"no registered dev-variant declaration for {scope}")
+        decl = deepcopy(decls[scope])
+        if decl.get("declaration_version") != DECLARATION_VERSION or decl.get("scope") != scope:
+            raise ValueError(f"invalid dev-variant declaration entry for {scope}")
+        return decl
     elif version == DECLARATION_VERSION:
         from .libero40 import ADDITIONAL_TASKS
 
-        if scope not in ADDITIONAL_TASKS:
+        if scope in ADDITIONAL_TASKS:
+            task = deepcopy(ADDITIONAL_TASKS[scope])
+        elif include_generated:
+            from .bddl_declarations import load_registered_bddl_declarations
+
+            generated = load_registered_bddl_declarations()
+            if scope not in generated:
+                raise ValueError(f"no registered common scoring declaration for {scope}")
+            return deepcopy(generated[scope])
+        else:
             raise ValueError(f"no registered common scoring declaration for {scope}")
-        task = deepcopy(ADDITIONAL_TASKS[scope])
     else:
         raise ValueError(f"no registered common scoring declaration for {scope}")
     if version == DECLARATION_VERSION:

@@ -160,6 +160,7 @@ def test_measured_offset_reaches_handle_entry_and_exit(monkeypatch):
         None,
     )
     path = SimpleNamespace(ticks=20)
+    path.extend = lambda *a: path
     monkeypatch.setattr(insertion.Route, "start", lambda _: SimpleNamespace(extend=lambda *a: path))
     bot = SimpleNamespace(limit=200, steps=1, event=lambda *a, **kw: None)
     updated = move.refit(bot, np.array([0.004, -0.003, 0.0]))

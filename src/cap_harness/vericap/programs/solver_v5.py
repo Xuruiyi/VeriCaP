@@ -38,9 +38,10 @@ from .geometry import (
     transfer_route,
 )
 from .insertion import (
-    avoid_neighbours,
+    cavity_sweep,
     closure_envelope,
     edge_insertion,
+    fit_cavity,
     handle_insertion,
     swing_margin,
 )
@@ -2982,21 +2983,37 @@ class SolverV5(Execution):
         overhead_hit = non_mug & (d_wall < 0.048) & (scene.z > cup.z + 0.012) & (scene.z < cup.z + 0.145)
         return int(np.count_nonzero(pad_hit | overhead_hit))
 
-    def _rim_heading(self, scene, cup, side, goal):
+    def _rim_options(self, scene, cup, side, goal, *, travel=None):
         count = self._mug_rim_corridor_obstacles(scene, cup, side)
-        if (count < 35 or not self.stationary_mugs
+        origin = getattr(self.frame, "camera_origin", None)
+        profiles = [self.cup_profiles[k] for k in self.stationary_mugs if k in self.cup_profiles]
+        predict = travel is not None and profiles and origin is not None and np.isfinite(origin).all()
+        if (not self.stationary_mugs or (not predict and count < 35)
                 or self.goal.grasp_sides.get(goal.subject.role) == "handle"
                 or self.goal.approaches.get(goal.subject.role) == "side"):
-            return 0., count
-        # Keep the pinch opposite the handle. Turn both fingers and the
-        # placement offset together; reject any corridor by the same test.
-        for degrees in (30, -30, 45, -45, 60, -60):
+            return [(0., count)]
+        options = []
+        for degrees in (0, 30, -30, 45, -45, 60, -60):
             angle = np.deg2rad(degrees)
-            hits = self._mug_rim_corridor_obstacles(scene, cup, side, angle)
-            self.bot.event("alternate_rim", role=goal.subject.role, degrees=degrees, hits=hits)
-            if hits < 35:
-                return angle, hits
-        return 0., count
+            hits = self._mug_rim_corridor_obstacles(scene, cup, side, angle) if degrees else count
+            if hits >= 35:
+                continue
+            risk = 0.
+            if predict:
+                wall = side * np.array([-np.sin(angle), np.cos(angle)]) * (cup.radius - .0035)
+                pinch = np.r_[cup.xy + wall, cup.z - .024]
+                risk = max(profile.lift_occlusion(origin, pinch, down(OPEN_Y + angle), travel,
+                                                  self.capability.tool_envelope_m)
+                           for profile in profiles)
+            self.bot.event("alternate_rim", role=goal.subject.role, degrees=degrees, hits=hits,
+                           lift_occlusion=risk if predict else None)
+            options.append((risk, angle, hits))
+            if risk == 0 and not degrees:
+                break
+        return [(a, h) for _, a, h in sorted(options, key=lambda x: x[0])] or [(0., count)]
+
+    def _rim_heading(self, scene, cup, side, goal):
+        return self._rim_options(scene, cup, side, goal)[0]
 
     def _compute_scene_hints(self, pending: list[GoalSpec]) -> dict[str, Any]:
         """Compute public RGB-D clearance hints for multi-method skill ranking."""
@@ -3108,32 +3125,9 @@ class SolverV5(Execution):
         else:
             side = -1
 
-        # Preflight rim-wall finger corridor BEFORE issuing any robot motion!
-        angle, obs_pts = self._rim_heading(scene, cup, side, goal)
-        self.bot.event(
-            "mug_rim_preflight",
-            angle=angle,
-            role=goal.subject.role,
-            target=goal.target.role,
-            side=side,
-            rim_obstacle_points=obs_pts,
-            feasible=obs_pts < 35,
-        )
-        if obs_pts >= 35:
-            raise SolverBlocked(
-                f"mug rim grasp corridor obstructed ({obs_pts} obstacle points on side={side})",
-                category="geometric_conflict",
-                alternatives=("grasp_side", "approach"),
-                evidence={"role": goal.subject.role, "side": side, "obstacle_points": obs_pts},
-            )
-
-        self.measure(goal.subject.role, "mug_rim", np.r_[cup.xy, cup.z], 0.008)
-        self.measure(goal.target.role, "flat_surface", target_xyz, 0.010)
-        self.invalidate_role(goal.subject.role, reason="mug_rim_transfer")
-        wall = side * np.array([-np.sin(angle), np.cos(angle)]) * (cup.radius - .0035)
-        start = np.r_[cup.xy + wall, cup.z - 0.024]
-        end = np.r_[target_xyz[:2] + wall, start[2] + float(target_xyz[2]) - scene.table + 0.004]
-        travel = max(float(end[2]) + 0.078, 0.198)
+        z = cup.z - .024
+        end_z = z + float(target_xyz[2]) - scene.table + .004
+        travel = max(end_z + .078, .198)
         # Public RGB-D transit-corridor clearance check: if another tall object sits between
         # cup and target surface, elevate transit above it rather than clipping sideways.
         seg = target_xyz[:2] - cup.xy
@@ -3155,24 +3149,33 @@ class SolverV5(Execution):
                     obs_top = float(np.quantile(pts[in_corridor, 2], 0.98))
                     mug_height = max(0.085, float(cup.z - scene.table))
                     travel = max(travel, min(obs_top + mug_height + 0.022, float(scene.table) + 0.36))
-        for cand_R in (down(OPEN_Y + angle), down(OPEN_Y + angle + np.pi)):
-            route = Route.start(self.bot, capability=self.capability).extend(
-                [
-                    np.r_[start[:2], start[2] + 0.086],
-                    start,
-                    np.r_[start[:2], travel],
-                    np.r_[end[:2], travel],
-                    end + [0.0, 0.0, 0.036],
-                    end,
-                    np.r_[end[:2], travel],
-                ],
-                cand_R,
-            )
-            if route is not None:
-                chosen_R = cand_R
-                break
+        for angle, obs_pts in self._rim_options(scene, cup, side, goal, travel=travel):
+            self.bot.event("mug_rim_preflight", angle=angle, role=goal.subject.role,
+                           target=goal.target.role, side=side, rim_obstacle_points=obs_pts,
+                           feasible=obs_pts < 35)
+            if obs_pts >= 35:
+                raise SolverBlocked(
+                    f"mug rim grasp corridor obstructed ({obs_pts} obstacle points on side={side})",
+                    category="geometric_conflict", alternatives=("grasp_side", "approach"),
+                    evidence={"role": goal.subject.role, "side": side, "obstacle_points": obs_pts},
+                )
+            wall = side * np.array([-np.sin(angle), np.cos(angle)]) * (cup.radius - .0035)
+            start = np.r_[cup.xy + wall, z]
+            end = np.r_[target_xyz[:2] + wall, end_z]
+            poses = [above(start, z + .086), start, above(start, travel), above(end, travel),
+                     end + [0., 0., .036], end, above(end, travel)]
+            for chosen_R in (down(OPEN_Y + angle), down(OPEN_Y + angle + np.pi)):
+                route = Route.start(self.bot, capability=self.capability).extend(poses, chosen_R)
+                if route is not None and route.ticks + 50 <= self.bot.limit - self.bot.steps:
+                    break
+            else:
+                continue
+            break
         else:
             raise SolverBlocked("unreachable mug rim transfer", category="geometric_conflict")
+        self.measure(goal.subject.role, "mug_rim", np.r_[cup.xy, cup.z], 0.008)
+        self.measure(goal.target.role, "flat_surface", target_xyz, 0.010)
+        self.invalidate_role(goal.subject.role, reason="mug_rim_transfer")
         kitchen_transfer(self.bot, start, end, chosen_R, travel)
         self.refresh("mug rim release")
         after_mugs = self._detect_mugs_all_colors(Scene(self.frame))
@@ -3534,16 +3537,16 @@ class SolverV5(Execution):
         color_key, cup = self._bind_mug_by_role(scene, goal.subject.role)
         neighbours = [c for k, c in self._detect_mugs_all_colors(scene).items() if k != color_key]
         move = handle_insertion(scene, oven, color_key=color_key, mug_override=cup, close=close)
-        move = avoid_neighbours(move, cup, neighbours)
+        height = cup.z - scene.table
+        cloud = scene.xyz[scene.room]
+        move = fit_cavity(bot, move, cloud, cup, height, neighbours, 600 if close else 0)
         bot.event("carry_corridor", offset=move.bypass, neighbours=len(neighbours))
         self.measure(goal.subject.role, move.part, move.pick, 0.008)
         self.measure(goal.target.role, "entry", move.entry, 0.010)
         self.fixtures[goal.target.role] = move.fixture
-        height = cup.z - scene.table
         room = oven.top - oven.shelf[2] - 0.025
         if close and height >= room:
             raise SolverBlocked("insufficient headroom before grasp", category="geometric_conflict")
-        move.predict(bot, 600 if close else 0)
         self.invalidate_role(goal.subject.role, reason="handle_cavity_insertion")
 
         def check_lift():
@@ -3584,8 +3587,14 @@ class SolverV5(Execution):
                         return offset
             raise SolverBlocked("cup wall not seen at lift", category="insufficient_evidence")
 
+        def check_loaded(fitted, offset):
+            hits = cavity_sweep(fitted, cloud, cup, height, offset=offset)
+            bot.event("loaded_cavity_sweep", segments=hits)
+            if any(any(h.values()) for h in hits):
+                raise Unresolved("loaded cavity corridor obstructed")
+
         try:
-            released_at = move.execute(bot, on_lift=check_lift)
+            released_at = move.execute(bot, on_lift=check_lift, check_loaded=check_loaded)
         except Unresolved as exc:
             raise SolverBlocked(
                 str(exc),
@@ -3810,8 +3819,17 @@ class SolverV5(Execution):
         if len(plates) != 1:
             raise SolverBlocked("unbound plate", category="insufficient_evidence", alternatives=("rescan",))
         start = plates[0].xy
-        target_xy = push_along_corridor(bot, scene)
-        end = plate_center(bot)
+        started = bot.steps
+        try:
+            target_xy = push_along_corridor(bot, scene)
+            end = plate_center(bot)
+        except Unresolved as exc:
+            if bot.steps == started:
+                raise
+            # A nominally open gripper may still be pressing on the dish.
+            # A generic rescan/hold must not continue an interrupted push.
+            raise SolverBlocked(str(exc), category="motion_stalled",
+                                evidence={"recoverable": False}) from exc
         delta = end - start
         self.verify_goal(
             goal,

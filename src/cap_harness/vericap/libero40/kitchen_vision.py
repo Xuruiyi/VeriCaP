@@ -172,6 +172,25 @@ class CupProfile:
                    tuple(frame.depth[ix].copy() for ix, _, _ in samples), float(cup.radius),
                    tuple(high) if len(high) == 2 else ())
 
+    def lift_occlusion(self, origin, pinch, rotation, travel, tool):
+        """Worst patch fraction shadowed by the rising palm, for ranking only."""
+        hx, hy, hz = tool
+        worst = 0.
+        for _, xyz, _ in self.samples + self.rim:
+            # Intersect each camera ray with the swept box of a vertical grasp.
+            start = (xyz - pinch) @ rotation
+            delta = (origin - xyz) @ rotation
+            lo, hi = np.zeros(len(xyz)), np.ones(len(xyz))
+            for k, (a, b) in enumerate(((-hx, hx), (-hy, hy), (pinch[2] - travel - hz - .026, -.026))):
+                parallel = abs(delta[:, k]) < 1e-10
+                hi[parallel & ((start[:, k] < a) | (start[:, k] > b))] = -1
+                d = np.where(parallel, 1., delta[:, k])
+                u, v = (a - start[:, k]) / d, (b - start[:, k]) / d
+                lo = np.where(parallel, lo, np.maximum(lo, np.minimum(u, v)))
+                hi = np.where(parallel, hi, np.minimum(hi, np.maximum(u, v)))
+            worst = max(worst, float(np.mean(lo <= hi)))
+        return worst
+
     def foreground(self, frame):
         """A hidden patch must be covered by nearer depth, not vacated or missing."""
         if (not hasattr(frame, "depth") or frame.depth is None

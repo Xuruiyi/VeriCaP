@@ -105,7 +105,7 @@ def main(channel, mode, instruction, budget, author_options="{}"):
                 # Live development is governed by the registered episode allowance
                 # and the subscription window. Legacy ledgers keep their old cap.
                 backend = CodexAuthor(recovery_only=clean_mode.endswith("-recovery"),
-                                      before_submission=quota, recovery_limit=None)
+                                      before_submission=lambda: quota(reserve_seconds=0), recovery_limit=None)
             else:
                 backend = create_author_backend({**options, "kind": clean_mode} if options else clean_mode)
             done = solve_v5(

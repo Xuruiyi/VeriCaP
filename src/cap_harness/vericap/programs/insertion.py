@@ -8,8 +8,80 @@ from ..libero40 import kitchen_oven as door
 from ..libero40.kitchen_book import caddy
 from ..libero40.kitchen_common import above, goto, let_go, pinch, turn
 from ..libero40.kitchen_vision import Scene, Unresolved
-from ..libero40.motion import down
+from ..libero40.motion import down, release_for_retreat
 from .geometry import Route
+from .transfer_evidence import _segment_hits
+
+
+def cavity_sweep(move, cloud, cup, height, *, offset=(0., 0., 0.)):
+    """Visible collisions from the lip to placement and back, in base metres.
+
+    Project the palm into five slab coordinates. The last two retain the
+    tapered nose of the Panda hand.stl in the right_hand frame (97 mm TCP).
+    Include the full jaw travel on escape. Allow 2 mm for tracking error.
+    """
+    path = move._cavity_points()
+    loaded = len(path) - 1
+    path += move._escape()
+    points = np.asarray(cloud, float)
+    if (points.ndim != 2 or points.shape[1] != 3 or not len(points)
+            or not np.isfinite(points).all() or not np.isfinite(path).all()
+            or not np.isfinite(move.final).all() or not np.isfinite(offset).all()
+            or not np.isfinite(np.r_[cup.xy, cup.z, move.pick]).all()
+            or not np.isfinite([cup.radius, height]).all() or min(cup.radius, height) <= 0):
+        raise Unresolved("missing cavity geometry")
+    # In local coordinates |x| + .26 z <= .0086 m bounds the tapered palm.
+    axes = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 0, .26], [-1, 0, .26]])
+    local = points @ move.final
+    projected = local @ axes.T
+    # hand.stl extends -103.990/+100.426 mm along the closing axis.
+    lo = np.array([-.032, -.104, -.123, -.065, -.065]) - .0021
+    hi = np.array([.032, .1005, -.031, .0086, .0086]) + .0021
+    center, half = (lo + hi) / 2, (hi - lo) / 2
+    top = move.final @ move.jaw.T @ (np.r_[cup.xy, cup.z] - move.pick) + offset
+    body = top - [0., 0., height / 2]
+    size = np.array([cup.radius, cup.radius, height / 2]) + .002
+    hits = []
+    for i, (a, b) in enumerate(zip(path, path[1:])):
+        u, v = a @ move.final, b @ move.final
+        hits.append(dict(
+            palm=_segment_hits(projected, u @ axes.T + center, v @ axes.T + center, half),
+            jaws=_segment_hits(local, u - [0, 0, .018], v - [0, 0, .018], [.013, .069, .030]),
+            cup=_segment_hits(points, a + body, b + body, size) if i < loaded else 0,
+        ))
+    return hits
+
+
+def _jamb_offsets(move, cloud):
+    """Move only as far as the observed jamb requires. The far side may be hidden."""
+    yield 0.
+    local = cloud - move.fixture.shelf
+    band = (abs(local[:, 1] + .082) < .012) & (local[:, 2] > .010) & (local[:, 2] < .14)
+    for side, reach in ((-1, .1005), (1, .104)):
+        wall = side * local[band, 0]
+        wall = wall[wall > .05]
+        if len(wall) >= 25:
+            # Use the near face of the post and round the sweep allowance up.
+            shift = reach + .0025 - float(np.quantile(wall, .005))
+            if 0. < shift <= .020:
+                yield -side * shift
+
+
+def fit_cavity(bot, move, cloud, cup, height, neighbours, reserve):
+    """Stay on the measured shelf and preserve depth and closure obligations."""
+    for dx in _jamb_offsets(move, cloud):
+        trial = replace(move, entry=move.entry + [dx, 0, 0], release=move.release + [dx, 0, 0])
+        try:
+            trial = avoid_neighbours(trial, cup, neighbours)
+            hits = cavity_sweep(trial, cloud, cup, height)
+            bot.event("cavity_sweep", lateral_m=dx, segments=hits)
+            if any(any(h.values()) for h in hits):
+                continue
+            trial.predict(bot, reserve)
+            return trial
+        except Unresolved as exc:
+            bot.event("cavity_rejected", lateral_m=dx, reason=str(exc))
+    raise Unresolved("no clear cavity path and withdrawal")
 
 
 @dataclass(frozen=True)
@@ -36,17 +108,30 @@ class Insertion:
         mid[0] += 0.5 * self.bypass
         return mid
 
+    def _check_return(self, bot, route):
+        # A kinematic escape option with the load before seating. Do not
+        # execute it blindly after contact or loss of payload evidence.
+        if self.part != "handle":
+            return
+        reverse = route.extend(self._cavity_points()[-2::-1], self.final)
+        if reverse is None or reverse.ticks + 21 > bot.limit - bot.steps:
+            raise Unresolved("no loaded return to entrance")
+
     def predict(self, bot, reserve):
         path = Route.start(bot)
         legs = [([above(self.pick, self.pick[2] + self.approach), self.pick, self.lift], self.jaw)]
         if self.mid_rot is not None:
             mid_pt = self._midpoint()
             legs.append(([mid_pt], self.mid_rot))
-        legs.append((self._cavity_points() + self._escape(), self.final))
+        legs.append((self._cavity_points(), self.final))
         for points, rotation in legs:
             path = path.extend(points, rotation)
             if path is None:
                 raise Unresolved("insertion or withdrawal unreachable")
+        self._check_return(bot, path)
+        path = path.extend(self._escape(), self.final)
+        if path is None:
+            raise Unresolved("withdrawal unreachable")
         expected = path.ticks + 50 + reserve
         bot.event(
             "insertion",
@@ -92,7 +177,10 @@ class Insertion:
         if moved.mid_rot is not None:
             route = route.extend([moved._midpoint()], moved.mid_rot)
         if route is not None:
-            route = route.extend(moved._cavity_points() + moved._escape(), moved.final)
+            route = route.extend(moved._cavity_points(), moved.final)
+        if route is not None:
+            moved._check_return(bot, route)
+            route = route.extend(moved._escape(), moved.final)
         reserve = 600 if moved.closure_depth else 0
         needed = None if route is None else route.ticks + 29 + reserve
         bot.event(
@@ -109,7 +197,7 @@ class Insertion:
             raise Unresolved("loaded insertion or withdrawal unavailable")
         return moved
 
-    def execute(self, bot, *, on_lift=None):
+    def execute(self, bot, *, on_lift=None, check_loaded=None):
         pinch(bot, self.pick, self.jaw, approach=self.approach)
         goto(bot, self.lift, self.jaw, self.exit_speed)
         if bot.width < 0.035:
@@ -117,19 +205,23 @@ class Insertion:
         if on_lift:
             offset = on_lift()
             if self.part == "handle":
-                return self.refit(bot, offset)._place(bot, verify_load=True)
+                fitted = self.refit(bot, offset)
+                if check_loaded:
+                    check_loaded(fitted, offset)
+                return fitted._place(bot, verify_load=True)
         return self._place(bot, verify_load=on_lift is not None)
 
     def _place(self, bot, *, verify_load):
         if self.mid_rot is not None:
             mid_pt = self._midpoint()
             goto(bot, mid_pt, self.mid_rot, 0.006)
-        for point in self._cavity_points()[:-1]:
+        for segment, point in enumerate(self._cavity_points()[:-1]):
             try:
                 goto(bot, point, self.final, 0.006)
             except Unresolved:
                 bot.event(
-                    "entry_interrupted", target=point, residual=point - bot.p, width=bot.width
+                    "entry_interrupted", segment=segment, target=point, residual=point - bot.p,
+                    release_residual=self.release - bot.p, width=bot.width
                 )
                 raise
         if self.part == "handle":
@@ -149,7 +241,8 @@ class Insertion:
             bot.event("cavity_entry", actual=bot.p, expected=self.release, width=bot.width)
             bot.hold(4)
             released_at = bot.p.copy()
-            bot.open(18)
+            if not release_for_retreat(bot, empty=getattr(bot, "empty_opening", None), ticks=18):
+                raise Unresolved("release opening unconfirmed")
             bot.event("release_aperture", width=bot.width)
             if bot.width <= 0.55:
                 raise Unresolved("release aperture obstructed")

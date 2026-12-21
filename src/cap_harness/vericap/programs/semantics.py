@@ -938,7 +938,7 @@ _INHERENT_ROLE_ATTRIBUTES: dict[str, frozenset[str]] = {
     "white_mug": frozenset({"porcelain", "white", "ceramic"}),
     "yellow_white_mug": frozenset({"yellow", "white"}),
     "red_mug": frozenset({"red"}),
-    "bowl": frozenset({"black"}),
+    "bowl": frozenset({"black", "akita_black"}),
     "book": frozenset({"black"}),
     "ramekin": frozenset({"porcelain"}),
 }
@@ -2892,6 +2892,15 @@ def _roles_compatible(
     )
 
 
+def _instruction_attributes(clean: str) -> frozenset[str]:
+    """Ground compound attributes in a complete, unambiguous noun phrase."""
+    words = frozenset(clean.split())
+    bowls = [alias for _, _, role, alias in _find_role_mentions(clean) if role == "bowl"]
+    if bowls and all(alias in ("akita black bowl", "akita black bowls") for alias in bowls):
+        return words | {"akita_black"}
+    return words
+
+
 def _normalize_inherent_qualifiers(
     entity: EntityRef,
     *,
@@ -3163,8 +3172,7 @@ def _audit_model_plan_against_text(
     receivers, dropped conditions, fabricated spans, and ungrounded goals.
     """
     clean = _clean_text(instruction)
-    tokens = clean.split()
-    words = frozenset(tokens)
+    words = _instruction_attributes(clean)
     contrastive_families = _detect_contrastive_families(clean)
     audit: dict[str, Any] = {
         "instruction": instruction,
@@ -3684,7 +3692,7 @@ def verify_program(
         if g.subject.role in ("white_mug", "yellow_white_mug", "red_mug", "mug")
     }
     single_mug = len(mug_roles) == 1
-    instr_words = frozenset(clean_instr.split())
+    instr_words = _instruction_attributes(clean_instr)
     contrastive_families = _detect_contrastive_families(clean_instr)
 
     matched_req: dict[int, int] = {}  # proposed_idx -> required_idx

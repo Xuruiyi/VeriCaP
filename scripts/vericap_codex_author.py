@@ -12,6 +12,7 @@ import time
 import uuid
 
 from vericap_aspire_author import CLIENT_FEATURES_OFF, network_environment, sandbox
+from vericap_author_quota import QuotaUnavailable
 
 from cap_harness.vericap.programs.author_backend import (
     AuthorAttemptError,
@@ -44,6 +45,10 @@ INTERRUPTED_ID = "b47e57419b154173a3b1f12f986c3790"
 INTERRUPTED_REQUEST = "70005f4610ba275595396faf5a995ae21f5fd271d465a4927c43f8e0260ee183"
 INTERRUPTED_VIEW = "d5866503ae18fc03f1bb0fa0fb649e41c414b473fe472894b025600b0837c182"
 ACTIVE_NAME = "attempts-r8.jsonl"
+# Disjoint from the two older charges checked against PREVIOUS. The timeout
+# also retires the image shared with the successful first turn.
+STOPPED_REQUEST = "944322fa4fab7f720abc23f6187c560356f3576c1997b019d183aca0a127bdff"
+STOPPED_VIEW = "822099f20e3026a012e497e7c07027a2ac0214e89867bd170963ee3daaf271ee"
 
 
 def closed_recovery():
@@ -62,7 +67,8 @@ def closed_recovery():
 
 def check_retired(request_digest, view_digest):
     if (request_digest in RETIRED_INPUTS or view_digest in RETIRED_INPUTS.values()
-            or request_digest == INTERRUPTED_REQUEST or view_digest == INTERRUPTED_VIEW):
+            or request_digest in (INTERRUPTED_REQUEST, STOPPED_REQUEST)
+            or view_digest in (INTERRUPTED_VIEW, STOPPED_VIEW)):
         raise AuthorAttemptError("retired request or view")
 
 
@@ -544,7 +550,8 @@ class CodexAuthor(AuthorBackend):
                     try:
                         window = self.before_submission()
                     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-                        raise AuthorAttemptError("subscription quota unavailable or paused") from exc
+                        reason = str(exc) if isinstance(exc, QuotaUnavailable) else type(exc).__name__
+                        raise AuthorAttemptError(f"subscription quota unavailable or paused ({reason})") from exc
                     rec["quota_checked"] = window
                     queued_record["quota_checked"] = window
 

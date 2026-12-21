@@ -10,6 +10,7 @@ class Frame:
     rgb: np.ndarray
     xyz: np.ndarray
     depth: np.ndarray
+    camera_origin: np.ndarray | None = None
 
     @classmethod
     def project(cls, camera):
@@ -21,4 +22,4 @@ class Frame:
         )
         T = camera.camera_pose.as_matrix()
         xyz = rays @ T[:3, :3].T + T[:3, 3]
-        return cls(camera.rgb, xyz, z)
+        return cls(camera.rgb, xyz, z, T[:3, 3].copy())

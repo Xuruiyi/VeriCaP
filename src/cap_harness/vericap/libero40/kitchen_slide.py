@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .kitchen_common import OPEN_Y, above, execute, goto, turn
+from .kitchen_common import OPEN_Y, above, execute, goto, route, turn
 from .kitchen_vision import Scene, Unresolved, bounds, components
 from .motion import down
 
@@ -64,6 +64,51 @@ def reposition(bot, R, center, height):
     return contact
 
 
+def wrist_rim(wrist, dish):
+    """Confirm both sides of the rim in the same base frame as the outer view."""
+    delta = wrist.xyz - np.r_[dish.xy, dish.z]
+    annulus = abs(np.linalg.norm(delta[:, :, :2], axis=2) - dish.radius) < .008
+    red = (wrist.red > 85) & (wrist.red > wrist.green + 18) & (abs(wrist.green - wrist.blue) < 16)
+    points = delta[annulus & red & (delta[:, :, 2] > 0) & (delta[:, :, 2] < .03)]
+    return len(points) >= 80 and np.ptp(points[:, :2], axis=0).max() > 1.5 * dish.radius
+
+
+def unload_push(bot, target):
+    """Stop advancing. Only lift an open hand vertically over the observed dish."""
+    if (bot.grip != 1. or not .90 <= bot.width <= 1. or bot.limit - bot.steps < 299
+            or not np.isfinite(bot.p).all() or not np.isfinite(bot.R).all()
+            or bot.R[2, 2] > -.9 or not bot.p[2] < .05):
+        raise Unresolved("push unload unavailable")
+    bot.hold(1)
+    dishes = Scene(bot.observe()).plates()
+    if len(dishes) != 1 or np.linalg.norm(dishes[0].xy - bot.p[:2]) >= dishes[0].radius:
+        raise Unresolved("push contact not localized")
+    dish = dishes[0]
+    confirmed = wrist_rim(Scene(bot.observe("robot0_eye_in_hand")), dish)
+    bot.event("push_unload", wrist_confirmed=confirmed, center=dish.xy, residual=target - bot.p)
+    lift, rotation = above(bot.p, .164), bot.R.copy()
+    if (not confirmed or not .90 <= bot.width <= 1. or not route(bot, [(lift, rotation)])):
+        raise Unresolved("push withdrawal unavailable")
+    goto(bot, lift, rotation, .004)
+    bot.hold()
+    center = plate_center(bot)
+    bot.event("push_reobserved", center=center, observed_at=bot.steps)
+    if np.linalg.norm(center - dish.xy) > .02:
+        raise Unresolved("dish moved during withdrawal")
+
+
+def _push_segment(bot, point, rotation, tolerance):
+    start = bot.steps
+    try:
+        goto(bot, point, rotation, .0035, tol=tolerance, contact=.012)
+    except Unresolved:
+        if bot.steps == start:
+            raise
+        unload_push(bot, point)
+        return False
+    return True
+
+
 def push_along_corridor(bot, scene):
     plates = scene.plates()
     if len(plates) != 1:
@@ -89,7 +134,13 @@ def push_along_corridor(bot, scene):
     goto(bot, above(p, 0.149), R)
     for i, point in enumerate(way):
         early = len(way) == 4 and i == 1
-        goto(bot, point, R, 0.0035, tol=0.012 if early else 0.002, contact=0.012)
+        if not _push_segment(bot, point, R, .012 if early else .002):
+            if i != len(way) - 1:
+                raise Unresolved("interrupted before final push")
+            residual = plate_center(bot) - goal - np.array([.023, -.019])
+            if np.linalg.norm(residual) > .023:
+                raise Unresolved("interrupted push missed target")
+            return goal
         if early:
             # Turning with both pads still pressed down can climb the rim.
             # Lift and measure the dish after the diagonal part of the detour.
@@ -112,7 +163,10 @@ def push_along_corridor(bot, scene):
     target = way[-1] - [0.0, 0.016, 0.0]
     bot.event("plate_recenter", start=where, target=target)
     reposition(bot, R, center, p[2])
-    goto(bot, target, R, 0.0035, contact=0.012)
+    if not _push_segment(bot, target, R, .002):
+        if np.linalg.norm(plate_center(bot) - goal - [.023, -.019]) > .023:
+            raise Unresolved("interrupted correction missed target")
+        return goal
     goto(bot, above(target, 0.164), R)
     bot.hold()
     return goal

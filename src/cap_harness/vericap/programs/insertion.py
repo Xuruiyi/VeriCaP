@@ -1,6 +1,7 @@
 """Fit a grasp to the entry, support and escape geometry of a constrained receiver."""
 
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 
@@ -9,16 +10,19 @@ from ..libero40.kitchen_book import caddy
 from ..libero40.kitchen_common import above, goto, let_go, pinch, turn
 from ..libero40.kitchen_vision import Scene, Unresolved
 from ..libero40.motion import down, release_for_retreat
+from .capabilities import resolve_bot_capability
+from .carried_planner import RANKING_MODES, CandidateSpec, select_candidate
+from .contact_state import ContactPhase
 from .geometry import Route
 from .transfer_evidence import _segment_hits
 
 
-def cavity_sweep(move, cloud, cup, height, *, offset=(0., 0., 0.)):
+def cavity_sweep(move, cloud, cup, height, *, offset=(0., 0., 0.), capability=None):
     """Visible collisions from the lip to placement and back, in base metres.
 
-    Project the palm into five slab coordinates. The last two retain the
-    tapered nose of the Panda hand.stl in the right_hand frame (97 mm TCP).
-    Include the full jaw travel on escape. Allow 2 mm for tracking error.
+    Uses calibrated palm/jaw envelope bounds from `capability` (defaulting to
+    the Panda hand.stl envelope in the right_hand frame). Includes full jaw
+    travel on escape and 2 mm tracking error allowance.
     """
     path = move._cavity_points()
     loaded = len(path) - 1
@@ -30,13 +34,17 @@ def cavity_sweep(move, cloud, cup, height, *, offset=(0., 0., 0.)):
             or not np.isfinite(np.r_[cup.xy, cup.z, move.pick]).all()
             or not np.isfinite([cup.radius, height]).all() or min(cup.radius, height) <= 0):
         raise Unresolved("missing cavity geometry")
-    # In local coordinates |x| + .26 z <= .0086 m bounds the tapered palm.
-    axes = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 0, .26], [-1, 0, .26]])
+    cap = capability or resolve_bot_capability(None)
+    slope = float(getattr(cap, "palm_taper_slope", 0.26))
+    taper_lo, taper_hi = getattr(cap, "palm_taper_bounds", (-0.065, 0.0086))
+    p_lo = getattr(cap, "palm_local_lo", (-0.032, -0.104, -0.123))
+    p_hi = getattr(cap, "palm_local_hi", (0.032, 0.1005, -0.031))
+    jaw_half = np.asarray(getattr(cap, "jaw_local_half", (0.013, 0.069, 0.030)), float)
+    axes = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 0, slope], [-1, 0, slope]])
     local = points @ move.final
     projected = local @ axes.T
-    # hand.stl extends -103.990/+100.426 mm along the closing axis.
-    lo = np.array([-.032, -.104, -.123, -.065, -.065]) - .0021
-    hi = np.array([.032, .1005, -.031, .0086, .0086]) + .0021
+    lo = np.array([p_lo[0], p_lo[1], p_lo[2], taper_lo, taper_lo]) - .0021
+    hi = np.array([p_hi[0], p_hi[1], p_hi[2], taper_hi, taper_hi]) + .0021
     center, half = (lo + hi) / 2, (hi - lo) / 2
     top = move.final @ move.jaw.T @ (np.r_[cup.xy, cup.z] - move.pick) + offset
     body = top - [0., 0., height / 2]
@@ -46,42 +54,145 @@ def cavity_sweep(move, cloud, cup, height, *, offset=(0., 0., 0.)):
         u, v = a @ move.final, b @ move.final
         hits.append(dict(
             palm=_segment_hits(projected, u @ axes.T + center, v @ axes.T + center, half),
-            jaws=_segment_hits(local, u - [0, 0, .018], v - [0, 0, .018], [.013, .069, .030]),
+            jaws=_segment_hits(local, u - [0, 0, .018], v - [0, 0, .018], jaw_half),
             cup=_segment_hits(points, a + body, b + body, size) if i < loaded else 0,
         ))
     return hits
 
 
-def _jamb_offsets(move, cloud):
+def _jamb_offsets(move, cloud, *, capability=None):
     """Move only as far as the observed jamb requires. The far side may be hidden."""
     yield 0.
+    cap = capability or resolve_bot_capability(None)
+    pos_reach, neg_reach = getattr(cap, "asymmetric_palm_reach", (0.1005, 0.104))
     local = cloud - move.fixture.shelf
     band = (abs(local[:, 1] + .082) < .012) & (local[:, 2] > .010) & (local[:, 2] < .14)
-    for side, reach in ((-1, .1005), (1, .104)):
+    for side, reach in ((-1, pos_reach), (1, neg_reach)):
         wall = side * local[band, 0]
         wall = wall[wall > .05]
         if len(wall) >= 25:
-            # Use the near face of the post and round the sweep allowance up.
             shift = reach + .0025 - float(np.quantile(wall, .005))
             if 0. < shift <= .020:
                 yield -side * shift
 
 
-def fit_cavity(bot, move, cloud, cup, height, neighbours, reserve):
-    """Stay on the measured shelf and preserve depth and closure obligations."""
-    for dx in _jamb_offsets(move, cloud):
-        trial = replace(move, entry=move.entry + [dx, 0, 0], release=move.release + [dx, 0, 0])
-        try:
-            trial = avoid_neighbours(trial, cup, neighbours)
-            hits = cavity_sweep(trial, cloud, cup, height)
-            bot.event("cavity_sweep", lateral_m=dx, segments=hits)
+def fit_cavity(bot, move, cloud, cup, height, neighbours, reserve, *, capability=None, ranking_mode=None):
+    """Select a jamb-clear cavity path through the shared carried_planner pipeline."""
+    use_planner = all(hasattr(bot, key) for key in ("p", "R", "q", "limit"))
+    if use_planner and ranking_mode not in RANKING_MODES:
+        raise ValueError("cavity planning requires an explicit ranking mode")
+    cap = capability or resolve_bot_capability(bot)
+    specs: list[CandidateSpec] = []
+    sweep_cache: dict[str, Any] = {}
+    dy_candidates = (0.0, -0.006, -0.009, -0.012, -0.015) if move.part == "handle" else (0.0,)
+    has_oven_bounds = hasattr(move.fixture, "shelf") and hasattr(move.fixture, "hinge")
+    if has_oven_bounds:
+        shelf_y = float(move.fixture.shelf[1])
+        panel_edge_y = max(float(move.fixture.hinge[1]) + 0.010, shelf_y - 0.082)
+    else:
+        shelf_y = float(move.release[1])
+        panel_edge_y = -np.inf
+    idx = 0
+    for dy in dy_candidates:
+        candidate_release_y = float(move.release[1]) + dy
+        if dy < 0.0 and move.closure_depth > 0.0 and move.closure_depth + dy < 0.003:
+            bot.event("cavity_rejected", lateral_m=0.0, depth_m=dy, reason="closure_depth_margin")
+            continue
+        if dy < 0.0 and has_oven_bounds:
+            # Keep the mug seated within safe tray support depth and handle behind door panel.
+            if (
+                candidate_release_y - shelf_y < -0.075
+                or candidate_release_y < panel_edge_y + 0.010
+                or (move.closure_depth > 0.0 and candidate_release_y < shelf_y - 0.082 + 0.003)
+            ):
+                bot.event("cavity_rejected", lateral_m=0.0, depth_m=dy, reason="tray_or_panel_margin")
+                continue
+        for dx in _jamb_offsets(move, cloud, capability=cap):
+            trial = replace(
+                move,
+                entry=move.entry + [dx, 0.0, 0.0],
+                release=move.release + [dx, dy, 0.0],
+            )
+            try:
+                trial = avoid_neighbours(trial, cup, neighbours)
+                hits = cavity_sweep(trial, cloud, cup, height, capability=cap)
+                bot.event("cavity_sweep", lateral_m=dx, depth_m=dy, segments=hits)
+            except Unresolved as exc:
+                bot.event("cavity_rejected", lateral_m=dx, depth_m=dy, reason=str(exc))
+                continue
+            legs = [((above(trial.pick, trial.pick[2] + trial.approach), trial.pick, trial.lift), trial.jaw)]
+            if trial.mid_rot is not None:
+                legs.append(((trial._midpoint(),), trial.mid_rot))
+            cavity_pts = tuple(trial._cavity_points())
+            legs.append((cavity_pts, trial.final))
+            ret_legs = (
+                ((tuple(cavity_pts[-2::-1]), trial.final),) if trial.part == "handle" else ()
+            )
+            cid = f"cavity_{idx}_dx{dx:+.4f}_dy{dy:+.4f}"
+            idx += 1
+            sweep_cache[cid] = hits
+            specs.append(
+                CandidateSpec(
+                    candidate_id=cid,
+                    caller="cavity_insertion",
+                    goal_keys=(f"cavity:{trial.part}",),
+                    order=(trial.part,),
+                    method=f"{trial.part}_cavity",
+                    legs=tuple(legs),
+                    escape_legs=((tuple(trial._escape()), trial.final),),
+                    return_legs=ret_legs,
+                    return_from_leg=len(legs) - 1 if ret_legs else None,
+                    nominal_margin_m=max(0.0, 0.020 - abs(dx) - 0.5 * abs(dy)),
+                    overhead_ticks=50,
+                    closure_reserve_ticks=int(reserve),
+                    return_reserve_ticks=21,
+                    successor_constraints={
+                        "reserve_closure": bool(reserve),
+                        "lateral_shift_m": float(dx),
+                        "depth_shift_m": float(dy),
+                    },
+                    required_observations=("cavity:jamb", "post_lift:rim", "post_release:exposed_handle"),
+                    require_cloud=True,
+                    payload=(dx, trial, hits),
+                )
+            )
+
+    if not specs:
+        raise Unresolved("no clear cavity path and withdrawal")
+
+    # Preserve historical exact predict() semantics when a caller replaces predict (e.g. unit tests)
+    if not use_planner:
+        for spec in specs:
+            dx, trial, hits = spec.payload
             if any(any(h.values()) for h in hits):
                 continue
-            trial.predict(bot, reserve)
-            return trial
-        except Unresolved as exc:
-            bot.event("cavity_rejected", lateral_m=dx, reason=str(exc))
-    raise Unresolved("no clear cavity path and withdrawal")
+            try:
+                trial.predict(bot, reserve)
+                return trial
+            except Unresolved as exc:
+                bot.event("cavity_rejected", lateral_m=dx, reason=str(exc))
+        raise Unresolved("no clear cavity path and withdrawal")
+
+    selection = select_candidate(
+        specs,
+        Route.start(bot, capability=cap),
+        cloud,
+        caller="cavity_insertion",
+        remaining_ticks=int(bot.limit - bot.steps),
+        ranking_mode=ranking_mode,
+        sweep_fn=lambda spec: sweep_cache.get(spec.candidate_id),
+        require_loaded_return=any(s.return_legs for s in specs),
+        emit=getattr(bot, "event", None),
+    )
+    for ev in selection.evaluations:
+        if not ev.feasible:
+            dx, _, _ = ev.candidate.payload
+            bot.event("cavity_rejected", lateral_m=dx, reason=ev.rejection_reason, stage=ev.rejection_stage)
+    if selection.chosen is None:
+        raise Unresolved("no clear cavity path and withdrawal")
+    dx, trial, _ = selection.chosen.candidate.payload
+    trial.predict(bot, reserve, capability=cap)
+    return trial
 
 
 @dataclass(frozen=True)
@@ -117,8 +228,8 @@ class Insertion:
         if reverse is None or reverse.ticks + 21 > bot.limit - bot.steps:
             raise Unresolved("no loaded return to entrance")
 
-    def predict(self, bot, reserve):
-        path = Route.start(bot)
+    def predict(self, bot, reserve, *, capability=None):
+        path = Route.start(bot, capability=capability or resolve_bot_capability(bot))
         legs = [([above(self.pick, self.pick[2] + self.approach), self.pick, self.lift], self.jaw)]
         if self.mid_rot is not None:
             mid_pt = self._midpoint()
@@ -166,14 +277,14 @@ class Insertion:
             high[1] -= 0.009
         return [*points, high, self.release]
 
-    def refit(self, bot, offset):
+    def refit(self, bot, offset, *, capability=None):
         """Propagate a measured, rotated handle displacement to entry and withdrawal."""
         offset = np.asarray(offset, dtype=float)
         if offset.shape != (3,) or not np.isfinite(offset).all() or np.linalg.norm(offset) > 0.008:
             raise Unresolved("uncertain load transform")
         correction = np.where(abs(offset) > 0.002, -offset, 0.0)
         moved = replace(self, entry=self.entry + correction, release=self.release + correction)
-        route = Route.start(bot)
+        route = Route.start(bot, capability=capability) if capability is not None else Route.start(bot)
         if moved.mid_rot is not None:
             route = route.extend([moved._midpoint()], moved.mid_rot)
         if route is not None:
@@ -197,21 +308,30 @@ class Insertion:
             raise Unresolved("loaded insertion or withdrawal unavailable")
         return moved
 
-    def execute(self, bot, *, on_lift=None, check_loaded=None):
+    def execute(self, bot, *, on_lift=None, check_loaded=None, contact_state=None, capability=None):
+        if contact_state is not None:
+            if not contact_state.can_regrasp():
+                raise Unresolved("uncertain contact before insertion")
+            contact_state.transition(ContactPhase.POSSIBLE_HOLD, step=bot.steps, target_role=self.part)
         pinch(bot, self.pick, self.jaw, approach=self.approach)
         goto(bot, self.lift, self.jaw, self.exit_speed)
-        if bot.width < 0.035:
+        if not .035 <= bot.width <= 1.:
+            if contact_state is not None:
+                contact_state.transition(ContactPhase.EVIDENCE_UNKNOWN, step=int(bot.steps), reason="lost_payload_at_lift")
             raise Unresolved("lost payload")
         if on_lift:
             offset = on_lift()
             if self.part == "handle":
-                fitted = self.refit(bot, offset)
+                fitted = self.refit(bot, offset, capability=capability)
+                if contact_state is not None:
+                    contact_state.transition(ContactPhase.VERIFIED_HOLD, step=bot.steps,
+                                             reason="lift_fit", evidence={"object_evidence": True})
                 if check_loaded:
                     check_loaded(fitted, offset)
-                return fitted._place(bot, verify_load=True)
-        return self._place(bot, verify_load=on_lift is not None)
+                return fitted._place(bot, verify_load=True, contact_state=contact_state)
+        return self._place(bot, verify_load=on_lift is not None, contact_state=contact_state)
 
-    def _place(self, bot, *, verify_load):
+    def _place(self, bot, *, verify_load, contact_state=None):
         if self.mid_rot is not None:
             mid_pt = self._midpoint()
             goto(bot, mid_pt, self.mid_rot, 0.006)
@@ -219,6 +339,11 @@ class Insertion:
             try:
                 goto(bot, point, self.final, 0.006)
             except Unresolved:
+                if contact_state is not None:
+                    contact_state.transition(
+                        ContactPhase.STALLED_OR_BLOCKED, step=int(bot.steps),
+                        reason=f"entry_interrupted:seg_{segment}",
+                    )
                 bot.event(
                     "entry_interrupted", segment=segment, target=point, residual=point - bot.p,
                     release_residual=self.release - bot.p, width=bot.width
@@ -231,16 +356,23 @@ class Insertion:
             if not reached and np.linalg.norm(residual) > self.tolerance:
                 # Unload the position servo at the measured joints. Do not
                 # advance, open, or retreat with an unverified payload.
+                if contact_state is not None:
+                    contact_state.transition(ContactPhase.PENDING_UNLOAD, step=int(bot.steps), reason="seating_interrupted")
                 bot.hold(1)
+                if contact_state is not None:
+                    contact_state.transition(ContactPhase.STALLED_OR_BLOCKED, step=int(bot.steps), reason="loaded_descent_stopped")
                 raise Unresolved("loaded descent interrupted")
         else:
             goto(bot, self.release, self.final, 0.003, contact=self.tolerance)
-        if verify_load and bot.width < 0.035:
+        if verify_load and not .035 <= bot.width <= 1.:
             raise Unresolved("payload slipped before release")
         if self.part == "handle":
             bot.event("cavity_entry", actual=bot.p, expected=self.release, width=bot.width)
             bot.hold(4)
             released_at = bot.p.copy()
+            if contact_state is not None:
+                contact_state.transition(ContactPhase.OPEN_UNCONFIRMED, step=bot.steps,
+                                         reason="await_open_and_object_evidence")
             if not release_for_retreat(bot, empty=getattr(bot, "empty_opening", None), ticks=18):
                 raise Unresolved("release opening unconfirmed")
             bot.event("release_aperture", width=bot.width)

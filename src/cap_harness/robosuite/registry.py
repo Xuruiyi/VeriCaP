@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 
@@ -30,6 +30,8 @@ class RobosuiteTaskMetadata:
     """
     object_name: str | None = None
     target_bin_id: int | None = None
+    gripper_type: str | None = None
+    use_latch: bool | None = None
 
     @property
     def suite_name(self) -> str:
@@ -58,7 +60,16 @@ class RobosuiteTaskMetadata:
         }
         if self.object_name is not None:
             record.update(object_name=self.object_name, target_bin_id=self.target_bin_id)
+        record.update(self.environment_options())
         return record
+
+    def environment_options(self) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        if self.gripper_type is not None:
+            options["gripper_types"] = self.gripper_type
+        if self.use_latch is not None:
+            options["use_latch"] = self.use_latch
+        return options
 
 
 _SINGLE_CAMERAS = ("agentview", "robot0_eye_in_hand")
@@ -127,6 +138,24 @@ ROBOSUITE_TASKS: tuple[RobosuiteTaskMetadata, ...] = (
 )
 
 
+# The historical discovery list also contains a Stack specialization and Wipe.
+# Keep its task references stable for existing manifests and replay.
+_FORMAL_REFS = {
+    "Lift": "cube_lifting:0",
+    "Stack": "cube_stack:0",
+    "PickPlaceMilk": "pick_place_single:0",
+    "PickPlaceCereal": "pick_place_single:1",
+    "NutAssemblySquare": "nut_assembly:0",
+    "Door": "door:0",
+    "TwoArmLift": "two_arm_lift:0",
+    "TwoArmHandover": "two_arm_handover:0",
+}
+_DOOR = RobosuiteTaskMetadata(
+    "door", "Door", "Open the unlocked door and release the handle.",
+    ("Panda",), _SINGLE_CAMERAS, use_latch=False,
+)
+
+
 class RobosuiteTaskRegistry:
     """Resolve only the audited Robosuite task set."""
 
@@ -141,6 +170,28 @@ class RobosuiteTaskRegistry:
 
     def enumerate_tasks(self) -> tuple[RobosuiteTaskMetadata, ...]:
         return tuple(self._tasks.values())
+
+    @classmethod
+    def formal(cls, arm: str = "Panda") -> RobosuiteTaskRegistry:
+        """Use explicit native bindings for the 8 + 6 + 6 formal tasks."""
+        if arm not in ("Panda", "IIWA", "UR5e"):
+            raise RobosuiteRegistryError(f"unregistered formal arm: {arm}")
+        all_refs = cls((*ROBOSUITE_TASKS, _DOOR))
+        tasks = []
+        for name, ref in _FORMAL_REFS.items():
+            task = all_refs.resolve(ref)
+            if task.environment != name:
+                raise RobosuiteRegistryError(f"changed environment binding for {ref}")
+            if len(task.robots) > 1 and arm != "Panda":
+                continue
+            tasks.append(replace(task, robots=(arm,) * len(task.robots), gripper_type="PandaGripper"))
+        return cls(tuple(tasks))
+
+    def resolve_environment(self, name: str) -> RobosuiteTaskMetadata:
+        matches = [task for task in self._tasks.values() if task.environment == name]
+        if len(matches) != 1:
+            raise RobosuiteRegistryError(f"missing or ambiguous environment: {name}")
+        return matches[0]
 
     def resolve(
         self, task_ref: str | tuple[str, int] | RobosuiteTaskMetadata, task_id: int | None = None

@@ -21,6 +21,7 @@ from cap_harness.run import run_program
 from cap_harness.runtime import compile_program, definition_only, runtime_names
 from cap_harness.vericap.development_host import freeze_development_host
 from cap_harness.vericap.open_evidence import match_open_checkpoints
+from cap_harness.vericap.programs.author_settings import ASTRA_MODEL, DEVELOPMENT_EFFORT
 from cap_harness.vericap.release import (
     CONTACT_SCORING_PROTOCOL,
     INDEPENDENT_PROTOCOLS,
@@ -31,7 +32,7 @@ from cap_harness.vericap.release import (
 FAMILIES = tuple(PANEL[index] for index in (2, 3, 5, 6, 7, 8))
 AUTHOR_SEED = 471
 PLAY_SEEDS = (472, 473)
-MODEL = 'gpt-6.3-astra'
+MODEL = ASTRA_MODEL
 OPEN_TOOL_NAMES = SHARED_PUBLIC_TOOL_NAMES | LIBERO_PUBLIC_TOOL_NAMES | {'vericap_check', 'vericap_skill'}
 OPEN_GLOBALS = frozenset(name.partition('.')[0] for name in OPEN_TOOL_NAMES)
 
@@ -108,7 +109,7 @@ def register(root):
                     'execution_profile': 'stage4', 'contact_arm': 'open', 'contact_audit_file': 'audit.json',
                     'defer_images': True, 'open_evidence': True, 'open_skillset': '../skillset.json'})
         atomic_json(path / 'registration.json', {'scope': case.scope, 'authoring_seed': AUTHOR_SEED,
-                    'replay_seeds': PLAY_SEEDS, 'budget': case.max_steps, 'model': MODEL, 'reasoning': 'medium',
+                    'replay_seeds': PLAY_SEEDS, 'budget': case.max_steps, 'model': MODEL, 'reasoning': DEVELOPMENT_EFFORT,
                     'scoring_protocol': CONTACT_SCORING_PROTOCOL,
                     'generation_event': family.lineage,
                     'authoring_inputs': ['first.png', 'prompt.txt'], 'public_runtime_names': sorted(OPEN_TOOL_NAMES)})
@@ -125,7 +126,7 @@ def register(root):
 
 def author(path):
     registration = read_json(path / 'registration.json')
-    if registration['model'] != MODEL or registration['reasoning'] != 'medium':
+    if registration['model'] != MODEL or registration['reasoning'] != DEVELOPMENT_EFFORT:
         raise ValueError('author settings differ from development registration')
     raw = path / 'raw.py'
     frozen = path / 'frozen.py'
@@ -133,7 +134,7 @@ def author(path):
         raise ValueError(f'first compile already attempted for {path.name}')
     with TemporaryDirectory(prefix='vericap-open-authoring-') as isolated:
         command = ['codex', 'exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only',
-                   '-C', isolated, '--model', MODEL, '-c', 'model_reasoning_effort="medium"', '--json',
+                   '-C', isolated, '--model', MODEL, '-c', f'model_reasoning_effort="{DEVELOPMENT_EFFORT}"', '--json',
                    '--output-last-message', str(raw), '-i', str(path / 'first.png'), '-']
         with (path / 'prompt.txt').open('rb') as prompt, (path / 'generation.jsonl').open('wb') as events, (path / 'generation.stderr').open('wb') as errors:
             process = subprocess.run(command, stdin=prompt, stdout=events, stderr=errors, check=False)

@@ -236,6 +236,224 @@ def measure_guide(frame, axis):
     return dict(center=center, half=min(radii) - 0.5 * pixel, depth=height, pixel=pixel)
 
 
+def _frame_is_valid(frame) -> tuple[bool, str | None]:
+    if frame is None:
+        return False, "missing_frame"
+    for attr in ("rgb", "depth", "K", "T"):
+        if getattr(frame, attr, None) is None:
+            return False, f"missing_{attr}"
+    rgb = np.asarray(frame.rgb)
+    depth = np.asarray(frame.depth, dtype=float)
+    K = np.asarray(frame.K, dtype=float)
+    T = np.asarray(frame.T, dtype=float)
+    if rgb.ndim != 3 or rgb.shape[2] < 3 or depth.ndim != 2 or rgb.shape[:2] != depth.shape:
+        return False, f"bad_shape_rgb_{rgb.shape}_depth_{depth.shape}"
+    if K.shape != (3, 3) or not np.isfinite(K).all() or K[0, 0] <= 0 or K[1, 1] <= 0:
+        return False, "invalid_intrinsics"
+    if T.shape != (4, 4) or not np.isfinite(T).all():
+        return False, "invalid_extrinsics"
+    if not np.any(np.isfinite(depth) & (depth > 0)):
+        return False, "empty_or_nonfinite_depth"
+    return True, None
+
+
+def _count_red_pixels(frame) -> int:
+    red, green, blue = np.asarray(frame.rgb, dtype=float).transpose(2, 0, 1)
+    depth = np.asarray(frame.depth, dtype=float)
+    return int(np.count_nonzero((red > 90) & (red > green * 2) & (red > blue * 2) & np.isfinite(depth) & (depth > 0)))
+
+
+def _point_to_segment_distance(point: np.ndarray, seg_a: np.ndarray, seg_b: np.ndarray) -> float:
+    ab = seg_b - seg_a
+    denom = float(ab @ ab)
+    if denom < 1e-12:
+        return float(np.linalg.norm(point - seg_a))
+    t = float(np.clip((point - seg_a) @ ab / denom, 0.0, 1.0))
+    return float(np.linalg.norm(point - (seg_a + t * ab)))
+
+
+def _segment_to_segment_distance(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> float:
+    """Closest distance between two 3D segments (conservative forearm vs sightline check)."""
+    ts = np.linspace(0.0, 1.0, 17)
+    pts_a = a0[None, :] + ts[:, None] * (a1 - a0)[None, :]
+    pts_b = b0[None, :] + ts[:, None] * (b1 - b0)[None, :]
+    d_ab = np.min([_point_to_segment_distance(p, b0, b1) for p in pts_a])
+    d_ba = np.min([_point_to_segment_distance(p, a0, a1) for p in pts_b])
+    return float(min(d_ab, d_ba))
+
+
+def _target_ray_diagnostics(frame, target_xy: np.ndarray, expected_top_z: float) -> dict:
+    """Project target top center into camera RGB-D and measure ray clearance / occlusion."""
+    cam_pos = np.asarray(frame.T[:3, 3], dtype=float)
+    R = np.asarray(frame.T[:3, :3], dtype=float)
+    K = np.asarray(frame.K, dtype=float)
+    depth = np.asarray(frame.depth, dtype=float)
+    h, w = depth.shape
+    world_pt = np.array([float(target_xy[0]), float(target_xy[1]), float(expected_top_z)], dtype=float)
+    cam_pt = (world_pt - cam_pos) @ R
+    expected_depth = float(cam_pt[2])
+    if not np.isfinite(expected_depth) or expected_depth <= 1e-4:
+        return {
+            "in_bounds": False,
+            "expected_depth_m": expected_depth,
+            "measured_depth_m": None,
+            "depth_delta_m": None,
+            "uv": None,
+            "occluded": True,
+            "reason": "behind_camera",
+        }
+    px = K @ (cam_pt / expected_depth)
+    u, v = int(round(float(px[0] - 0.5))), int(round(float(px[1] - 0.5)))
+    in_bounds = 0 <= u < w and 0 <= v < h
+    if not in_bounds:
+        return {
+            "in_bounds": False,
+            "expected_depth_m": expected_depth,
+            "measured_depth_m": None,
+            "depth_delta_m": None,
+            "uv": [u, v],
+            "occluded": True,
+            "reason": "out_of_frame",
+        }
+    patch = depth[max(0, v - 1) : min(h, v + 2), max(0, u - 1) : min(w, u + 2)]
+    valid = patch[np.isfinite(patch) & (patch > 0)]
+    if len(valid) == 0:
+        return {
+            "in_bounds": True,
+            "expected_depth_m": expected_depth,
+            "measured_depth_m": None,
+            "depth_delta_m": None,
+            "uv": [u, v],
+            "occluded": True,
+            "reason": "missing_depth_on_ray",
+        }
+    measured_depth = float(np.median(valid))
+    delta = measured_depth - expected_depth
+    # Measured depth significantly closer than expected top (>30 mm) indicates foreground occlusion on the ray.
+    occluded = bool(delta < -0.030)
+    return {
+        "in_bounds": True,
+        "expected_depth_m": expected_depth,
+        "measured_depth_m": measured_depth,
+        "depth_delta_m": delta,
+        "uv": [u, v],
+        "occluded": occluded,
+        "reason": "foreground_occlusion" if occluded else "clear",
+    }
+
+
+def _choose_clear_view(target: np.ndarray, measured_h: float, frame, capability, bot) -> tuple[np.ndarray, dict]:
+    """Select a camera-clearing retreat pose anchored to arm base direction, workspace bounds, and sightline."""
+    raw_T = getattr(frame, "T", None)
+    try:
+        arr_T = np.asarray(raw_T, dtype=float)
+        cam_pos = arr_T[:3, 3] if arr_T.shape == (4, 4) and np.isfinite(arr_T).all() else None
+    except (TypeError, ValueError):
+        cam_pos = None
+    top_pt = np.array([float(target[0]), float(target[1]), float(measured_h)], dtype=float)
+    z_clear = max(0.17, measured_h + 0.12)
+    cap_base = getattr(capability, "base_xy", None)
+    if cap_base is not None:
+        base_xy = np.asarray(cap_base, dtype=float)
+        base_source = "capability"
+    else:
+        base_xy = None
+        base_source = "unspecified_camera_away"
+    bounds = getattr(capability, "workspace_xy_bounds", None)
+    if bounds is not None:
+        (x_lo, x_hi), (y_lo, y_hi) = bounds
+    else:
+        x_lo, x_hi, y_lo, y_hi = -0.18, 0.16, -0.24, 0.24
+
+    if base_xy is not None:
+        base_vec = base_xy - target[:2]
+        n = float(np.linalg.norm(base_vec))
+        base_dir = base_vec / n if n > 1e-6 else np.array([-1.0, 0.0])
+        base_3d = np.array([float(base_xy[0]), float(base_xy[1]), max(0.24, z_clear + 0.05)], dtype=float)
+    elif cam_pos is not None:
+        away = target[:2] - cam_pos[:2]
+        n = float(np.linalg.norm(away))
+        base_dir = away / n if n > 1e-6 else np.array([-1.0, 0.0])
+        base_3d = None
+    else:
+        base_dir = np.array([-1.0, 0.0], dtype=float)
+        base_3d = None
+    if cam_pos is None:
+        cam_pos = np.array([0.0, -0.14, 0.78], dtype=float)
+    perp = np.array([-base_dir[1], base_dir[0]], dtype=float)
+
+    raw_offsets = [
+        ("base_lat_neg", base_dir - 0.75 * perp, 0.25),
+        ("base_lat_pos", base_dir + 0.75 * perp, 0.25),
+        ("base_diag_neg", base_dir - 0.50 * perp, 0.22),
+        ("base_diag_pos", base_dir + 0.50 * perp, 0.22),
+        ("side_lat_neg", -perp, 0.20),
+        ("side_lat_pos", perp, 0.20),
+        ("base_direct", base_dir, 0.22),
+        ("base_short", base_dir, 0.16),
+    ]
+    reachable_fn = getattr(bot, "is_reachable", None)
+    candidates = []
+    seen = set()
+    for label, dvec, radius in raw_offsets:
+        unit = dvec / max(1e-6, float(np.linalg.norm(dvec)))
+        xy = np.array(
+            [
+                float(np.clip(target[0] + unit[0] * radius, x_lo, x_hi)),
+                float(np.clip(target[1] + unit[1] * radius, y_lo, y_hi)),
+            ],
+            dtype=float,
+        )
+        key = (round(xy[0], 4), round(xy[1], 4))
+        if key in seen:
+            continue
+        seen.add(key)
+        pt = np.array([xy[0], xy[1], z_clear], dtype=float)
+        if reachable_fn is not None:
+            try:
+                if not bool(reachable_fn(pt)):
+                    candidates.append({"label": label, "xyz": pt.tolist(), "reachable": False, "sightline_clearance_m": None})
+                    continue
+            except Exception as exc:
+                candidates.append({"label": label, "xyz": pt.tolist(), "reachable": False, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+        if base_3d is not None:
+            clearance = _segment_to_segment_distance(base_3d, pt, cam_pos, top_pt)
+        else:
+            clearance = _point_to_segment_distance(pt, cam_pos, top_pt)
+        # Mild preference for keeping TCP >= 0.14 m laterally away from target top so jaws stay clear of block shadow
+        xy_dist = float(np.linalg.norm(xy - target[:2]))
+        candidates.append(
+            {
+                "label": label,
+                "xyz": pt.tolist(),
+                "reachable": True,
+                "sightline_clearance_m": round(clearance, 5),
+                "xy_distance_m": round(xy_dist, 5),
+            }
+        )
+    viable = [c for c in candidates if c.get("reachable")]
+    if viable:
+        best = max(viable, key=lambda c: (float(c["sightline_clearance_m"]), float(c["xy_distance_m"])))
+        chosen = np.asarray(best["xyz"], dtype=float)
+        best_clearance = best["sightline_clearance_m"]
+        best_label = best["label"]
+    else:
+        chosen = np.array([float(np.clip(target[0] + base_dir[0] * 0.22, x_lo, x_hi)), float(np.clip(target[1] + base_dir[1] * 0.22, y_lo, y_hi)), z_clear], dtype=float)
+        best_clearance = None
+        best_label = "fallback_unverified"
+    meta = {
+        "clear_view_xyz": chosen.tolist(),
+        "clear_view_label": best_label,
+        "base_xy_used": None if base_xy is None else base_xy.tolist(),
+        "base_xy_source": base_source,
+        "base_dir_xy": base_dir.tolist(),
+        "sightline_clearance_m": best_clearance,
+        "candidates_checked": candidates,
+    }
+    return chosen, meta
+
+
 def execute_shared_block_transfer(
     bot,
     frame,
@@ -279,10 +497,16 @@ def execute_shared_block_transfer(
         from .insertion import axial_insertion
 
         observed = measure_guide(frame, target)
+        camera = "bench"
+        if observed is None and getattr(bot, "guide_view", None):
+            camera = bot.guide_view
+            alternate = bot.observe(camera)
+            if alternate is not None:
+                observed = measure_guide(alternate, target)
         if observed is None:
             return dict(verdict=None, diagnosis="guide_unresolved", camera="bench")
         guide = {**guide, **observed}
-        bot.event("guide_rgbd", **observed)
+        bot.event("guide_rgbd", camera=camera, **observed)
         half = max(max(geom["span_xy_m"]) / 2, guide["stock_half"])
         fit = axial_insertion(
             target[:2] - guide["center"],
@@ -312,48 +536,107 @@ def execute_shared_block_transfer(
     if not follow_transfer(bot, steps, guide=guide):
         return dict(verdict=None, diagnosis="load_or_alignment_unresolved", camera="bench")
 
-    # Clear the overhead camera sightline AWAY from target_zone (works for any shifted target!)
-    away = center[:2] - target[:2]
-    away_norm = float(np.linalg.norm(away))
-    away_dir = (away / away_norm) if away_norm > 0.02 else np.array([-1.0, 0.0])
-    clear_xy = np.clip(
-        target[:2] + away_dir * 0.16, np.array([-0.14, -0.22]), np.array([0.14, 0.22])
+    # Choose retreat toward the robot's actual base direction & check forearm vs overhead camera sightline.
+    clear_view, retreat_meta = _choose_clear_view(
+        target, measured_h, frame, getattr(bot, "capability", None), bot
     )
-    clear_view = np.array([float(clear_xy[0]), float(clear_xy[1]), max(0.17, measured_h + 0.12)])
-    if guide:
-        # Keep the whole forearm out of the overhead rays to the aperture.
-        clear_view[:2] = np.clip(target[:2] - [0.14, 0.18], [-0.16, -0.22], [0.14, 0.22])
-    bot.drive(clear_view, 1.0, arm_i=0)
+    bot.public_measurements.update(retreat_meta)
+    bot.event("retreat_plan", **retreat_meta)
+    if retreat_meta.get("clear_view_label") == "fallback_unverified":
+        bot.public_measurements["retreat_error"] = "all oblique retreat candidates unreachable"
+        bot.event("retreat_failed", target=clear_view, error="retreat_unreachable")
+        return dict(verdict=None, diagnosis="retreat_unreachable", camera="bench")
+    try:
+        drive_res = bot.drive(clear_view, 1.0, arm_i=0)
+        if drive_res is False:
+            raise RuntimeError("drive returned False")
+    except Exception as exc:
+        err_str = f"{type(exc).__name__}: {exc}"
+        bot.public_measurements["retreat_error"] = err_str
+        bot.event("retreat_failed", target=clear_view, error=err_str)
+        return dict(verdict=None, diagnosis="retreat_failed", camera="bench", error=err_str)
 
     after = bot.observe("bench")
+    ok_frame, frame_err = _frame_is_valid(after)
+    bot.public_measurements["final_frame_present"] = after is not None
+    if not ok_frame:
+        bot.public_measurements["final_frame_error"] = frame_err
+        bot.event("release_frame_invalid", camera="bench", reason=frame_err)
+        diag = "missing_release_frame" if after is None else "invalid_release_frame"
+        return dict(verdict=None, diagnosis=diag, camera="bench", error=frame_err)
+
+    save_fn = getattr(bot, "save_frame", None)
+    if save_fn is not None:
+        save_fn("final_view", after)
+    target_ray = _target_ray_diagnostics(after, target[:2], measured_h)
+    red_pixels = _count_red_pixels(after)
+    bot.public_measurements["final_calibration"] = {
+        "K": np.asarray(after.K, dtype=float).tolist(),
+        "T": np.asarray(after.T, dtype=float).tolist(),
+        "rgb_shape": list(np.asarray(after.rgb).shape),
+        "depth_shape": list(np.asarray(after.depth).shape),
+    }
+    bot.public_measurements["final_target_ray"] = target_ray
+    bot.public_measurements["final_red_pixels"] = red_pixels
+
     try:
         end_geom = locate_block_geometry(after.rgb, after.depth, after.K, after.T)
         end_obs = end_geom["center"]
-    except ValueError:
-        return {"verdict": None, "diagnosis": "occluded_after_release", "camera": "bench"}
+    except ValueError as exc:
+        err_str = f"{type(exc).__name__}: {exc}"
+        bot.public_measurements["final_locate_error"] = err_str
+        bot.public_measurements["final_top_points"] = 0
+        bot.event("release_view_unresolved", camera="bench", reason=err_str, target_ray=target_ray, red_pixels=red_pixels)
+        return dict(verdict=None, diagnosis="occluded_after_release", camera="bench", error=err_str)
 
     xy_err = float(np.linalg.norm(end_obs[:2] - target[:2]))
     ap_end = float(bot.aperture(0))
     released_pub = ap_end > 0.70
     retreat_clear = float(bot.tcp(0)[2] - end_geom["top_z"]) >= 0.075
+    span_delta = float(np.max(np.abs(np.asarray(end_geom["span_xy_m"]) - np.asarray(geom["span_xy_m"]))))
+    height_ok = abs(end_geom["height_m"] - measured_h) <= 0.010
+    top_z_ok = abs(end_geom["top_z"] - measured_h) <= 0.012
+    span_ok = span_delta <= 0.018
+    ray_ok = not bool(target_ray.get("occluded", False))
     bot.public_measurements["final_rgbd_center"] = end_obs.tolist()
     bot.public_measurements["final_rgbd_xy_error_m"] = xy_err
     bot.public_measurements["final_aperture"] = ap_end
-    bot.public_measurements["clear_view_xyz"] = clear_view.tolist()
-    seated = guide is None or (
-        abs(end_geom["top_z"] - measured_h) < 0.004
-        and np.max(abs(end_obs[:2] - guide["center"])) < target_radius
-    )
+    bot.public_measurements["final_top_points"] = end_geom["point_count"]
+    bot.public_measurements["final_height_m"] = end_geom["height_m"]
+    bot.public_measurements["final_span_delta_m"] = span_delta
+    bot.public_measurements["final_retreat_clearance_m"] = float(bot.tcp(0)[2] - end_geom["top_z"])
+    if guide is not None:
+        seated = bool(
+            abs(end_geom["top_z"] - measured_h) < 0.004
+            and np.max(abs(end_obs[:2] - guide["center"])) < target_radius
+            and span_ok
+            and ray_ok
+        )
+    else:
+        seated = bool(height_ok and top_z_ok and span_ok and ray_ok)
     ok = bool(xy_err < target_radius and released_pub and retreat_clear and seated)
-    diag = "confirmed" if ok else ("not_released" if not released_pub else "wrong_support")
+    if ok:
+        diag = "confirmed"
+    elif not released_pub:
+        diag = "not_released"
+    elif not retreat_clear:
+        diag = "retreat_failed"
+    elif not ray_ok:
+        diag = "occluded_after_release"
+    elif not (height_ok and top_z_ok and span_ok):
+        diag = "geometry_mismatch"
+    else:
+        diag = "wrong_support"
     return {
-        "verdict": ok,
+        "verdict": None if diag == "occluded_after_release" else ok,
         "diagnosis": diag,
         "camera": "bench",
         "measured_center": end_obs.tolist(),
         "measured_height_m": end_geom["height_m"],
         "target_xy_error_m": xy_err,
         "aperture": ap_end,
+        "target_ray": target_ray,
+        "span_delta_m": span_delta,
     }
 
 

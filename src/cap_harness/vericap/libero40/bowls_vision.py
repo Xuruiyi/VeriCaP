@@ -191,13 +191,40 @@ def find_stove(frame):
     return surfaces[0] if len(surfaces) == 1 else None
 
 
+def _has_rect_fill(pts2, axes, min_fill: float = 0.55) -> bool:
+    proj = (pts2 - pts2.mean(axis=0)) @ axes
+    qlo, qhi = np.quantile(proj, [0.005, 0.995], axis=0)
+    span = qhi - qlo
+    if not np.all(span > 1e-3):
+        return False
+    inside = np.all((proj >= qlo) & (proj <= qhi), axis=1)
+    p_in = proj[inside]
+    if len(p_in) < 900:
+        return False
+    norm = (p_in - qlo) / span
+    gx = np.clip((norm[:, 0] * 8).astype(int), 0, 7)
+    gy = np.clip((norm[:, 1] * 8).astype(int), 0, 7)
+    return len(set(zip(gx.tolist(), gy.tolist(), strict=True))) / 64.0 >= min_fill
+
+
 def cabinet(frame):
     """A large elevated horizontal plane determines the rail frame."""
     z = frame.xyz[:, :, 2]
     mask = (abs(z - 0.215) < 0.002) & _workspace(frame)
     for p in _groups(frame, mask, 3, 1200):
         lo, hi = np.quantile(p, [0.005, 0.995], axis=0)
+        pts2 = p[:, :2]
         if 0.22 < hi[0] - lo[0] < 0.28 and 0.16 < hi[1] - lo[1] < 0.22:
+            if _has_rect_fill(pts2, np.eye(2)):
+                return (lo + hi) / 2
+            continue
+        # Accept rotated cabinet tops via outlier-trimmed PCA footprint extents
+        # with an occupancy fill check so sparse crosses/clutter cannot match.
+        axes = np.linalg.eigh(np.cov(pts2.T))[1]
+        proj = (pts2 - pts2.mean(axis=0)) @ axes
+        qlo, qhi = np.quantile(proj, [0.005, 0.995], axis=0)
+        minor, major = sorted(float(v) for v in (qhi - qlo))
+        if 0.16 < minor < 0.23 and 0.22 < major < 0.29 and _has_rect_fill(pts2, axes):
             return (lo + hi) / 2
     return None
 

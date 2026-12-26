@@ -10,12 +10,18 @@ from cap_harness.vericap.libero40.kitchen_vision import Unresolved
 from cap_harness.vericap.programs.author_settings import author_settings
 from cap_harness.vericap.programs.expansion import (
     ANOMALIES,
-    LIMITS,
+    LEGACY_LIMITS,
     Completion,
-    checkpoint,
     roll_window,
 )
+from cap_harness.vericap.programs.expansion import (
+    checkpoint as expansion_checkpoint,
+)
 from cap_harness.vericap.programs.insertion import axial_insertion
+
+
+def checkpoint(rows, *, version):
+    return expansion_checkpoint(rows, version=version, denominator=560, legacy=True)
 
 
 def model(i, group="Original", success=False):
@@ -34,9 +40,9 @@ def model(i, group="Original", success=False):
     )
 
 
-@pytest.mark.parametrize("group", LIMITS)
+@pytest.mark.parametrize("group", LEGACY_LIMITS)
 def test_stop_only_verified_model_failures(group):
-    n = LIMITS[group]
+    n = LEGACY_LIMITS[group]
     rows = [model(i, group) for i in range(n - 1)]
     assert checkpoint(rows, version="v")["decision"] == "continue"
     rows.extend(
@@ -70,7 +76,7 @@ def test_rate_threshold_and_distinct_layouts():
 def expansion():
     rows = []
     for batch in range(1, 5):
-        for group in LIMITS:
+        for group in LEGACY_LIMITS:
             for i in range(10 if group == "Combination" else 20):
                 rows.append(
                     dict(
@@ -164,7 +170,7 @@ def test_codex_receipt_and_isolation():
     args = command()
     assert (
         args[args.index("--model") + 1] == "gpt-6.3-astra"
-        and 'model_reasoning_effort="medium"' in args
+        and 'model_reasoning_effort="high"' in args
     )
     assert args.count("-i") == 1 and "--no-subagents" in args
     events = [
@@ -230,9 +236,10 @@ def test_scalar_joint_settlement_and_missing():
 
 
 def test_service_anomaly_is_not_a_confirmed_failure():
-    rows = [model(i) for i in range(4)]
-    result = checkpoint(rows + [replace(model(4), alerts=("model_service",))], version="v")
-    assert result["decision"] == "pause" and result["groups"]["Original"]["failures"] == 4
+    n = LEGACY_LIMITS["Original"] - 1
+    rows = [model(i) for i in range(n)]
+    result = checkpoint(rows + [replace(model(n), alerts=("model_service",))], version="v")
+    assert result["decision"] == "pause" and result["groups"]["Original"]["failures"] == n
 
 
 def test_expansion_cannot_go_through_bulk_dispatch(tmp_path):

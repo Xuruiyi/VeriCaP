@@ -34,10 +34,13 @@ from vericap_calibrate_v5 import (
 )
 
 from cap_harness.vericap.programs.author_backend import create_author_backend
-from cap_harness.vericap.programs.capabilities import EmbodimentCapability
+from cap_harness.vericap.programs.capabilities import (
+    EmbodimentCapability,
+    require_calibrated_capability,
+)
 from cap_harness.vericap.programs.solver_v5 import SolverBlocked, solve_v5
 
-ROOT = Path("validation-artifacts/vericap-programs/stage5-e3")
+ROOT = Path(os.environ.get("VERICAP_EVIDENCE_ROOT", "validation-artifacts/vericap-programs")) / "stage5-e3"
 GUIDES = {
     "Panda_socket": dict(
         center=TARGET[:2] + [0.0008, 0.0], half=0.033, depth=0.014, stock_half=0.025, tracking=0.004
@@ -46,6 +49,10 @@ GUIDES = {
         center=TARGET[:2] + [0.014, 0.0], half=0.033, depth=0.014, stock_half=0.025, tracking=0.004
     ),
 }
+
+for arm in ("IIWA", "UR5e"):
+    for suffix in ("_socket", "_socket_offset"):
+        GUIDES[arm + suffix] = dict(GUIDES["Panda" + suffix])
 
 SHIFTED_CONFIGS: dict[str, dict[str, Any]] = {
     "Panda_shifted": {
@@ -150,6 +157,8 @@ class MuJoCoGripperSwapBench(MuJoCoBench):
             def _load_model(self):
                 super()._load_model()
                 arena = TableArena()
+                if guide:
+                    arena.set_camera(camera_name="guide_side",pos=[.45,-.02,1.58],quat=[.9659258,0,.258819,0])
                 arena.set_camera(camera_name="bench", pos=[0, -0.14, 1.58], quat=[1, 0, 0, 0])
                 if guide:
                     from xml.etree.ElementTree import SubElement
@@ -257,6 +266,8 @@ class PublicPlatformBot:
         drop_receiver_probe_frame: bool = False,
         receiver_loose_grip: bool = False,
         receiver_probe_stroke_limit_m: float | None = None,
+        artifact_dir: Path | None = None,
+        reachable_fn=None,
     ):
         self._observe = observe_fn
         self._tcp = tcp_fn
@@ -265,6 +276,8 @@ class PublicPlatformBot:
         self._goal = goal_fn
         self._encode = encode_fn
         self._tick = tick_fn
+        self._artifact_dir = artifact_dir
+        self._reachable = reachable_fn
         self.capability = capability
         self.half_height = float(half_height)
         self.dual = bool(dual)
@@ -312,6 +325,28 @@ class PublicPlatformBot:
     def aperture(self, arm_i: int = 0) -> float:
         return float(self._aperture(arm_i))
 
+    def is_reachable(self, target: np.ndarray, arm_i: int = 0) -> bool:
+        if self._reachable is None:
+            return True
+        return bool(self._reachable(np.asarray(target, dtype=float), arm_i))
+
+    def save_frame(self, name: str, frame) -> None:
+        if self._artifact_dir is None or frame is None:
+            return
+        safe = "".join(ch for ch in str(name) if ch.isalnum() or ch in ("_", "-"))
+        if not safe:
+            return
+        out = self._artifact_dir / f"{safe}.npz"
+        np.savez_compressed(
+            out,
+            rgb=np.asarray(frame.rgb),
+            depth=np.asarray(frame.depth, dtype=float),
+            K=np.asarray(frame.K, dtype=float),
+            T=np.asarray(frame.T, dtype=float),
+        )
+        self.public_measurements[f"{safe}_path"] = out.name
+        self.event("saved_frame", frame_name=safe, path=out.name)
+
     def event(self, name: str, **kw: Any) -> None:
         row = {"event": name, "step": self.steps, **kw}
         self._events.write(
@@ -324,7 +359,7 @@ class PublicPlatformBot:
         if camera=="receiver_probe" and self._drop_receiver_probe_frame:
             self.event("frame_missing",camera=camera)
             return None
-        rgb, depth, K, T = self._observe()
+        rgb, depth, K, T = self._observe(camera) if camera == "guide_side" else self._observe()
         self.event("observe", camera=camera)
         return SimpleNamespace(rgb=rgb, depth=depth, K=K, T=T)
 
@@ -383,20 +418,21 @@ class PublicPlatformBot:
             )
 
 
-def _make_bench(kind: str, cfg=None, guide=None):
+def _make_bench(kind: str, cfg=None, guide=None, *, public_transfer=False):
     if cfg is not None:
+        visual_target = cfg["target"][:2] if public_transfer else None
         if guide is not None:
             return (MuJoCoGripperSwapBench("Panda", "PandaGripper", start_pos=cfg["start"], guide=guide),
                     "Robosuite/MuJoCo_CPU+OSMesa", "PandaGripper", "axial_insertion", np.array(cfg["target"]))
         if kind == "PhysX":
-            return (PhysXBench(start=cfg["start"]), "ManiSkill3/SAPIEN/PhysX_CPU+Vulkan",
+            return (PhysXBench(start=cfg["start"], visual_target=visual_target), "ManiSkill3/SAPIEN/PhysX_CPU+Vulkan",
                     "PandaGripper", "migration", np.array(cfg["target"]))
         dual = kind.startswith("dual_handover")
-        return (MuJoCoBench("dual_handover" if dual else kind, start=cfg["start"]),
+        return (MuJoCoBench("dual_handover" if dual else kind, start=cfg["start"], visual_target=visual_target),
                 "Robosuite/MuJoCo_CPU+OSMesa", "PandaGripper",
                 "dual_arm" if dual else "migration", np.array(cfg["handover" if dual else "target"]))
     if kind in GUIDES:
-        return (MuJoCoGripperSwapBench("Panda","PandaGripper",guide=GUIDES[kind]),"Robosuite/MuJoCo_CPU+OSMesa",
+        return (MuJoCoGripperSwapBench(kind.split("_", maxsplit=1)[0],"PandaGripper",guide=GUIDES[kind]),"Robosuite/MuJoCo_CPU+OSMesa",
                 "PandaGripper","axial_insertion",TARGET)
     if kind == "PhysX_compact":
         return (PhysXBench(half_size=.022), "ManiSkill3/SAPIEN/PhysX_CPU+Vulkan",
@@ -437,16 +473,39 @@ def _make_bench(kind: str, cfg=None, guide=None):
 
 
 def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
+    from cap_harness.external.platform_replay import audit_lane
+
+    with audit_lane(path) as enhanced:
+        if enhanced and planner != "v5":
+            raise ValueError("enhanced platform trials are rule only")
+        _run_trial(path, kind, replay, planner, enhanced)
+
+
+def _run_trial(path: Path, kind: str, replay: bool, planner: str, enhanced: bool) -> None:
     start = time.monotonic()
     from vericap_platform_design import assignment, check_xyz
 
     cfg = assignment(path, kind, replay)
+    plan_file = path.parent / "plan.json"
+    plan_snap = (
+        json.loads(plan_file.read_text(encoding="utf-8")).get("snapshot_sha256")
+        if plan_file.is_file()
+        else None
+    )
     guide = GUIDES.get(kind)
     if cfg and guide:
         guide = dict(guide, center=np.asarray(cfg["target"][:2]) + cfg["offset"])
-    bench, backend_label, gripper_label, category, target_zone = _make_bench(kind, cfg, guide)
+    public_transfer = enhanced and kind in ("Panda", "IIWA", "UR5e", "PhysX")
+    if public_transfer:
+        from cap_harness.external.public_transfer import instrumentation, native_transfer
+
+        if not cfg or guide:
+            raise ValueError("missing public transfer registration")
+    bench, backend_label, gripper_label, category, target_zone = _make_bench(
+        kind, cfg, guide, public_transfer=public_transfer
+    )
     dual = kind.startswith("dual_handover")
-    expect_refusal = kind in DUAL_NEGATIVE_CONFIGS or kind=="Panda_socket_offset"
+    expect_refusal = kind in DUAL_NEGATIVE_CONFIGS or kind.endswith("_socket_offset")
     instruction = (
         "Hand over the red bar to the secondary arm"
         if dual
@@ -454,6 +513,7 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
     )
     meta: dict[str, Any] = dict(
         kind=kind,
+        pid=os.getpid(),
         category=category,
         gripper=gripper_label,
         instruction=instruction,
@@ -461,6 +521,7 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
         solver="solve_v5",
         modular_shared_components=True,
         policy_ground_truth_access=False,
+        snapshot_sha256=plan_snap,
         expect_refusal=expect_refusal,
         assignment=cfg,
         target_zone=target_zone.tolist(),
@@ -479,6 +540,8 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
     log = out_base.with_suffix(".jsonl").open("x")
     controls = []
     worst_joint_excess = 0.0
+    audit = None
+    complete = False
 
     insertion_trace = []
 
@@ -497,7 +560,10 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
 
     def tick(u):
         nonlocal worst_joint_excess
-        bench.step(u)
+        if audit is not None:
+            audit.step(bench.step, u)
+        else:
+            bench.step(u)
         for arm_i, spec in enumerate(bench.specs):
             q = bench.joints(arm_i)
             low, high = np.array(spec.limits).T
@@ -548,16 +614,26 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
     try:
         if cfg:
             check_xyz(bench.block(), cfg["start"])
+        if public_transfer:
+            meta["transfer"] = instrumentation(bench, kind, cfg)
+        if enhanced:
+            from cap_harness.external.platform_replay import PlatformReplayAudit
+
+            audit = PlatformReplayAudit(path, kind, cfg, plan_snap, bench.env, bench=bench, replay=replay)
         if replay:
-            initial = np.load(path / "reset.npy")
-            bench.restore(initial)
+            initial = np.load(path / "reset.npy", allow_pickle=False)
+            if audit is not None:
+                audit.initialize(initial)
+            else:
+                bench.restore(initial)
             meta["reset_error"] = float(np.max(abs(initial - bench.state())))
             with (path / "native.jsonl").open() as f:
                 trace = [json.loads(line) for line in f]
             errors = []
             max_lift_z = 0.0
             overlap_seen = False
-            for row in trace:
+            stop = audit.stop if audit is not None else len(trace)
+            for row in trace[:stop]:
                 tick(np.array(row["u"], dtype=np.float32 if kind.startswith("PhysX") else float))
                 blk = bench.block()
                 errors.append(float(np.linalg.norm(blk - row["cube"])))
@@ -567,8 +643,42 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
             meta["replay_error"] = float(max(errors)) if errors else 0.0
             meta["max_lift_z_m"] = max_lift_z
             native = json.loads((path / "native.json").read_text())
+            meta["pid_isolated"] = native["pid"] != os.getpid()
             if guide:
                 final_ok=bool(insertion_check() and (expect_refusal or max_lift_z>=bench.half_height+LIMITS["lift_min_m"]))
+                if expect_refusal and not controls:
+                    # Independently verify from restored physical geometry + public observation
+                    # that the socket violates manufacturing clearance before marking solver_ok=False.
+                    nominal_xy = np.asarray(cfg["target"][:2] if cfg else TARGET[:2], dtype=float)
+                    offset_m = float(np.max(np.abs(np.asarray(guide["center"], dtype=float) - nominal_xy)))
+                    clearance_m = float(guide["half"]) - float(guide["stock_half"]) - float(guide["tracking"])
+                    obs_out = bench.observe("guide_side")
+                    if isinstance(obs_out, tuple) and len(obs_out) == 4:
+                        rgb_obs, depth_obs, _k_obs, _t_obs = obs_out
+                        if audit is not None:
+                            with (path / "refusal_view.npz").open("xb") as view:
+                                np.savez_compressed(view, rgb=rgb_obs, depth=depth_obs, K=_k_obs, T=_t_obs)
+                        depth_arr = np.asarray(depth_obs, dtype=float)
+                        obs_ok = (
+                            rgb_obs is not None
+                            and depth_obs is not None
+                            and np.isfinite(depth_arr).any()
+                            and bool(np.any(depth_arr > 0.0))
+                        )
+                    else:
+                        obs_ok = (
+                            obs_out is not None
+                            and hasattr(obs_out, "xyz")
+                            and np.isfinite(np.asarray(obs_out.xyz, dtype=float)).any()
+                        )
+                    replayed_refusal_ok = bool(obs_ok and offset_m > clearance_m)
+                    meta["replayed_refusal_geometry_ok"] = replayed_refusal_ok
+                    meta["replayed_socket_offset_m"] = offset_m
+                    meta["replayed_socket_clearance_m"] = clearance_m
+                    if replayed_refusal_ok and native.get("solver_ok") is False:
+                        meta["solver_ok"] = False
+                    else:
+                        final_ok = False
             elif dual and expect_refusal:
                 final_ok = bool(
                     bench.grasp(0)
@@ -598,14 +708,23 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
             meta["final_replay_check"] = final_ok
             meta["passed"] = bool(
                 native["passed"]
+                and meta["pid_isolated"]
                 and native["jaw"] == meta["jaw"]
                 and meta["reset_error"] <= LIMITS["reset"]
                 and meta["replay_error"] <= LIMITS["replay_m"]
                 and final_ok
             )
+        elif public_transfer:
+            initial = bench.state()
+            with (path / "reset.npy").open("xb") as stream:
+                np.save(stream, initial, allow_pickle=False)
+            audit.initialize(initial)
+            native_transfer(path, bench, kind, tick, meta)
         else:
             initial = bench.state()
             np.save(path / "reset.npy", initial)
+            if audit is not None:
+                audit.initialize(initial)
             # Save initial public view & measure initial projection accuracy ONLY in evaluator metadata
             rgb0, depth0, K0, T0 = bench.observe()
             np.savez_compressed(path / "view.npz", rgb=rgb0, depth=depth0, K=K0, T=T0)
@@ -616,12 +735,91 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
                 prims.append("dual_arm")
             if guide:
                 prims.append("axial_guide")
+            # Derive robot base XY and conservative workspace bounds from public kinematics.
+            if hasattr(bench, "agent") and hasattr(bench.agent, "robot"):
+                base_raw = bench.agent.robot.pose.p[0, :2].cpu().numpy() - bench.origin[:2]
+                base_xy = (float(base_raw[0]), float(base_raw[1]))
+            elif hasattr(bench, "sim") and hasattr(bench, "env") and getattr(bench.env, "robots", None):
+                r_root = bench.env.robots[0].robot_model.root_body
+                base_raw = bench.sim.data.get_body_xpos(r_root)[:2] - bench.origin[:2]
+                base_xy = (float(base_raw[0]), float(base_raw[1]))
+            else:
+                base_xy = None
+            if base_xy is not None:
+                ws_bounds = (
+                    (round(base_xy[0] + 0.34, 4), round(base_xy[0] + 0.68, 4)),
+                    (round(base_xy[1] - 0.26, 4), round(base_xy[1] + 0.26, 4)),
+                )
+            else:
+                ws_bounds = ((-0.18, 0.16), (-0.24, 0.24))
+
+            def _is_reachable(pt: np.ndarray, arm_i: int = 0) -> bool:
+                target_w = np.asarray(pt, dtype=float) + bench.origin
+                if hasattr(bench, "mj") and hasattr(bench, "m"):
+                    mj = bench.mj
+                    d_tmp = mj.MjData(bench.m)
+                    d_tmp.qpos[:] = bench.d.qpos
+                    d_tmp.qvel[:] = bench.d.qvel
+                    robot = bench.env.robots[arm_i]
+                    site = robot.gripper.important_sites["grip_site"]
+                    sid = mj.mj_name2id(bench.m, mj.mjtObj.mjOBJ_SITE, site)
+                    qidx = np.asarray(robot._ref_joint_pos_indexes, dtype=int)
+                    vidx = np.asarray(robot._ref_joint_vel_indexes, dtype=int)
+                    bounds = np.array(bench.specs[arm_i].limits, dtype=float)
+                    for _ in range(35):
+                        mj.mj_forward(bench.m, d_tmp)
+                        cur = d_tmp.site_xpos[sid]
+                        err_p = target_w - cur
+                        if float(np.linalg.norm(err_p)) <= 0.008:
+                            return True
+                        jp = np.zeros((3, bench.m.nv))
+                        jr = np.zeros((3, bench.m.nv))
+                        mj.mj_jacSite(bench.m, d_tmp, jp, jr, sid)
+                        R = d_tmp.site_xmat[sid].reshape(3, 3)
+                        J = np.vstack([jp[:, vidx], 0.18 * jr[:2, vidx]])
+                        e = np.r_[err_p, 0.18 * np.cross(R[:, 2], [0.0, 0.0, -1.0])[:2]]
+                        dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(5), e)
+                        step = min(1.0, 0.15 / max(1e-8, float(np.max(np.abs(dq)))))
+                        d_tmp.qpos[qidx] = np.clip(
+                            d_tmp.qpos[qidx] + dq * step, bounds[:, 0] + 0.01, bounds[:, 1] - 0.01
+                        )
+                    mj.mj_forward(bench.m, d_tmp)
+                    return float(np.linalg.norm(target_w - d_tmp.site_xpos[sid])) <= 0.010
+                if hasattr(bench, "ik") and hasattr(bench, "agent"):
+                    import sapien
+
+                    q_full = bench.agent.robot.get_qpos()[0].numpy()
+                    pose = sapien.Pose(target_w, bench.agent.tcp.pose.q[0].numpy())
+                    res, ok, _ = bench.ik.pmodel.compute_inverse_kinematics(
+                        bench.ik.end_link_idx,
+                        pose,
+                        initial_qpos=q_full,
+                        active_qmask=bench.ik.qmask,
+                        max_iterations=100,
+                    )
+                    if not ok:
+                        return False
+                    bounds = np.array(bench.specs[arm_i].limits, dtype=float)
+                    return bool(np.all(res[:7] >= bounds[:, 0]) and np.all(res[:7] <= bounds[:, 1]))
+                return True
+
             cap = EmbodimentCapability(
                 arm_spec=bench.specs[0],
                 max_joint_step_rad=0.05,
                 ik_solver=bench.goal,
                 supported_primitives=tuple(prims),
+                tool_envelope_m=(.042,.105,.095) if gripper_label=="Robotiq85Gripper" else (.036,.108,.090),
+                gripper_span_m=.085 if gripper_label=="Robotiq85Gripper" else .080,
+                envelope_source="robotiq85_bench" if gripper_label=="Robotiq85Gripper" else "unified_panda_gripper",
+                base_xy=base_xy,
+                workspace_xy_bounds=ws_bounds,
             )
+            require_calibrated_capability(cap,platform_name=kind,require_custom_geometry=True,
+                                          requirements=("gripper","cartesian_ik","joint_position"))
+            meta["tool_envelope_m"]=cap.tool_envelope_m
+            meta["envelope_source"]=cap.envelope_source
+            meta["base_xy"]=None if base_xy is None else list(base_xy)
+            meta["workspace_xy_bounds"]=[list(ws_bounds[0]), list(ws_bounds[1])]
             with (path / "events.jsonl").open("x") as ev_stream:
                 # Pass ONLY public callables into PublicPlatformBot (no bench, no block(), no grasp()!)
                 neg_cfg = DUAL_NEGATIVE_CONFIGS.get(kind, {})
@@ -645,11 +843,14 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
                     drop_receiver_probe_frame=bool(neg_cfg.get("drop_receiver_probe_frame", False)),
                     receiver_loose_grip=bool(neg_cfg.get("receiver_loose_grip", False)),
                     receiver_probe_stroke_limit_m=neg_cfg.get("receiver_probe_stroke_limit_m"),
+                    artifact_dir=path,
+                    reachable_fn=_is_reachable,
                 )
                 # Publish only nominal manufacturing bounds and servo tolerance.
                 # The aperture pose and size come from the current camera.
                 if guide:
                     bot.guide=dict(stock_half=.025,tracking=.004)
+                    bot.guide_view = "guide_side"
                 author = create_author_backend(planner)
                 solver_ok = solve_v5(
                     bot,
@@ -662,7 +863,7 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
             # Evaluator-only post-run ground truth checks
             end_gt = bench.block()
             pub_init = np.asarray(
-                bot.public_measurements.get("initial_rgbd_center", start_gt), dtype=float
+                bot.public_measurements["initial_rgbd_center"], dtype=float
             )
             proj_err = float(np.linalg.norm(pub_init - start_gt))
             meta.update(
@@ -727,7 +928,24 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
                     and proj_err <= LIMITS["projection_m"]
                 )
         meta["passed"] = bool(meta["passed"] and worst_joint_excess <= LIMITS["joint_rad"])
+        if audit is not None:
+            # The historical result is decided before any added hold controls.
+            meta["strategy_end"] = bench.block()
+            if replay:
+                meta["legacy_replay_error"] = meta["replay_error"]
+                for row in trace[stop:]:
+                    tick(np.array(row["u"], dtype=np.float32 if kind == "PhysX" else float))
+                    errors.append(float(np.linalg.norm(bench.block() - row["cube"])))
+                meta["replay_error"] = max(errors, default=0.)
+            else:
+                audit.settle(tick)
+            audit.finish(meta)
+            meta["passed"] = bool(meta["passed"] and worst_joint_excess <= LIMITS["joint_rad"]
+                                  and (not replay or meta["replay_error"] <= LIMITS["replay_m"]))
+        complete = True
     finally:
+        if audit is not None:
+            audit.close()
         log.close()
         meta.update(
             steps=len(controls),
@@ -735,8 +953,11 @@ def run_trial(path: Path, kind: str, replay: bool, planner: str = "v5") -> None:
             end=bench.block(),
             joint_excess_rad=worst_joint_excess,
         )
-        write(out_base.with_suffix(".json"), meta)
-        bench.env.close()
+        try:
+            if complete or not enhanced:
+                write(out_base.with_suffix(".json"), meta)
+        finally:
+            bench.env.close()
 
 
 def main():
@@ -777,6 +998,8 @@ def main():
 
     from vericap_program_pilot import snapshot
 
+    from cap_harness.vericap.programs.recovery_audit import compute_snapshot_digest
+
     out.mkdir(parents=True, exist_ok=False)
     snapshot(out)
     code = out.resolve() / "code"
@@ -788,6 +1011,7 @@ def main():
         out / "plan.json",
         dict(
             version=args.name,
+            snapshot_sha256=compute_snapshot_digest(code),
             stage="5E-E3-main-solver",
             argv=sys.argv,
             kinds=args.kinds,

@@ -49,6 +49,7 @@ RECEIVER_PART_AFFORDANCES: dict[str, tuple[str, ...]] = {
     "middle_drawer": ("drawer_cavity", "rail"),
     "bottom_drawer": ("drawer_cavity", "rail"),
     "back_compartment": ("slot_bay",),
+    "caddy": ("table_beside_caddy",),
     "microwave": ("hinged_cavity", "door_hinge"),
     "wine_rack": ("sloped_rack",),
     "stove_front": ("corridor_region",),
@@ -124,6 +125,13 @@ class SkillSpec:
             tgt_parts = RECEIVER_PART_AFFORDANCES.get(goal.target.role, ())
             if not set(tgt_parts).intersection(self.target_parts):
                 return False, None, None
+            # A side region and a support surface have distinct executors.
+            if self.name == "mug_rim_transfer":
+                adjacent = "table_beside_caddy" in tgt_parts
+                if (goal.relation == "right_of") != adjacent:
+                    return False, None, None
+                if adjacent and (goal.subject.spatial_ref or goal.subject.instance_slot is not None):
+                    return False, None, None
         elif goal.target is not None:
             return False, None, None
 
@@ -155,19 +163,31 @@ class SkillCandidate:
     def primary_goal(self) -> GoalSpec:
         return self.goals[0]
 
-    def execution_contract(self, capability: EmbodimentCapability) -> dict[str, Any]:
-        """Bind a skill to the actual payload and admissible effects for this dispatch."""
+    def execution_contract(
+        self,
+        capability: EmbodimentCapability,
+        *,
+        estimated_ticks: int | None = None,
+    ) -> dict[str, Any]:
+        """Bind a skill to the actual payload, budget estimate, and admissible effects."""
         if not self.goals or any(not self.skill.matches(g, capability)[0] for g in self.goals):
             raise ValueError("skill no longer matches the goal or platform")
         if len(self.goals) > 1 and (
             not self.skill.supports_grouping or any(g.target != self.primary_goal.target for g in self.goals)
         ):
             raise ValueError("incompatible skill group")
+        if estimated_ticks is not None and estimated_ticks > 0:
+            min_ticks = max(50, int(estimated_ticks))
+            budget_source = "planner_estimate"
+        else:
+            min_ticks = 50
+            budget_source = "floor_default"
         return dict(
             payloads=[g.subject.label for g in self.goals if g.verb in ("place", "handover")],
             receivers=[g.target.label for g in self.goals if g.target],
             effects=[g.key for g in self.goals],
-            min_remaining_ticks=50,
+            min_remaining_ticks=min_ticks,
+            budget_source=budget_source,
             allowed_contacts=list(self.skill.allowed_contacts),
             period_s=capability.period_s,
             frame=capability.frame,
@@ -501,6 +521,10 @@ def _score_with_successors(
             score += 18.0
             constraints["selection_cause"] = "top_corridor_obstructed"
             reasons.append("top_obstructed->prefer_tilted_grasp")
+        elif role_hints.get("prefer_side_entry") and approach != "top":
+            score += 18.0
+            constraints["selection_cause"] = "protected_sightline"
+            reasons.append("prefer_tilted_side_entry")
         elif approach == "tilted":
             score += 16.0
             constraints["selection_cause"] = "directive_tilted"
@@ -655,9 +679,9 @@ def default_skill_registry() -> SkillRegistry:
             SkillSpec(
                 name="mug_rim_transfer",
                 verbs=("place",),
-                relations=("on",),
+                relations=("on", "right_of"),
                 subject_parts=("mug_rim",),
-                target_parts=("flat_surface",),
+                target_parts=("flat_surface", "table_beside_caddy"),
                 required_capabilities=("gripper", "cartesian_ik"),
                 preconditions="visible mug rim (color-disambiguated), clear rim wall corridor, and bound flat surface",
                 propose="opposite-handle top-down rim grasp and upright transfer to bound flat surface",

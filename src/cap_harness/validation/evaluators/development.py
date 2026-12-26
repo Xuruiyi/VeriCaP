@@ -84,8 +84,30 @@ def _order(obligations, decl, protections):
     """Test the registered establishment order using independently grounded start ticks."""
     names = obligations.get("order")
     if names is None:
+        if "required_order" in obligations:
+            raise ValueError("missing ordered release stages")
         return None
     stages = decl["protect"]
+    required = obligations.get("required_order")
+    predicates = decl["native_goal"]
+    if required is not None:
+        placements = [p for p in predicates if p[0] in ("in", "on")]
+        other = [p for p in predicates if p[0] not in ("in", "on")]
+        if (required != placements or len(placements) != 2 or len({p[1] for p in placements}) != 2
+                or obligations.get("independent_support") is not True
+                or any(p[1] not in decl["released"] or sum(d["item"] == p[1] for d in decl["support"]) != 1
+                       for p in placements)):
+            raise ValueError("invalid ordered placement obligations")
+        # A pre-existing stove condition is continuously monitored from
+        # reset. It is neither a commanded third step nor a free omission.
+        if other:
+            guard = stages.get("stove_on", {})
+            if (len(other) != 1 or other[0][0] != "turnon" or guard.get("predicate") != other[0]
+                    or guard.get("establish_ticks") != 1 or "stage" in guard
+                    or type(protections.get("stove_on", {}).get("start")) is not int
+                    or protections["stove_on"]["start"] != 0):
+                raise ValueError("ordered placement requires active stove protection from reset")
+        predicates = placements
     if (
         not isinstance(names, list)
         or len(names) < 2
@@ -93,11 +115,11 @@ def _order(obligations, decl, protections):
         or obligations.get("count") != len(names)
         or obligations.get("window") != decl["window_ticks"]
         or obligations.get("native_goal") != decl["native_goal"]
-        or len(decl["native_goal"]) != len(names)
+        or len(predicates) != len(names)
         or set(obligations.get("release", [])) != set(decl["released"])
     ):
         raise ValueError("inconsistent order registration")
-    for key, predicate in zip(names, decl["native_goal"], strict=True):
+    for key, predicate in zip(names, predicates, strict=True):
         spec = stages.get(key, {})
         if (
             spec.get("predicate") != predicate
@@ -204,9 +226,11 @@ def review_development(receipt, bindings, row, *, verdict):
     bystanders, fixtures = _inventory(
         receipt, bindings, decl, receipt["strategy_steps"] + 1 + SETTLEMENT_TICKS
     )
-    order = _order(
-        row.get("variant_v5", {}).get("design_obligations", {}), decl, verdict["protection"]
-    )
+    meta = row.get("variant_v5", {})
+    design = meta.get("design_obligations", {})
+    if meta.get("required_order") != design.get("required_order"):
+        raise ValueError("placement order differs from design")
+    order = _order(design, decl, verdict["protection"])
     registered_loss = any(v["first_lost"] is not None for v in verdict["protection"].values())
     loss = registered_loss or bystanders is False
     if "fixture_policy" in row:

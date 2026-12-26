@@ -874,6 +874,18 @@ def cli_static(args):
 
 
 def main(argv=None):
+    # Preserve the historical comparison CLI and its LIBERO/Robosuite adapter assumptions.
+    import sys
+
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "external-inventory":
+        from vericap_formal_platform_inventory import main as inventory
+
+        return inventory(argv[1:])
+    if argv and argv[0] == "external-replay":
+        from cap_harness.external.worker import main as external_replay
+
+        return external_replay(argv[1:])
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("frame", "native", "replay"):

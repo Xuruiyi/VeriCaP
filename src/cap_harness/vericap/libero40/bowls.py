@@ -110,7 +110,7 @@ def _reachable(bot, transfer):
     return True
 
 
-def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0, accept=None, transit_floor=0.0):
+def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0, accept=None, transit_floor=0.0, grip_depth=0.009):
     src = _nearby(frame, rim.center, bot.p)
     dst = _nearby(frame, target, bot.p)
     # The destination specifies a bottom height. The exposed lip is about
@@ -126,7 +126,7 @@ def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0, ac
             continue
         offset = (rim.radius - 0.010) * radial
         xy = rim.center[:2] + offset
-        grip = np.r_[xy, rim.height_at(xy) - 0.009]
+        grip = np.r_[xy, rim.height_at(xy) - grip_depth]
         # Symmetric finger order keeps the wrist close to the home roll.
         R = down(yaw % np.pi)
         nominal = target + np.r_[offset, 0.051 + grip[2] - rim.center[2]]
@@ -151,10 +151,11 @@ def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None,
              on_lift=None, transit_floor=0.0, on_transit=None):
     """Preflight the whole path, then lift vertically before horizontal transit."""
     avoid = None
+    grip_depth = 0.009
     for attempt in range(2):
         plan = _plan(
             bot, frame, rim, target, facing=facing, avoid=avoid, entry_offset=entry_offset,
-            accept=accept, transit_floor=transit_floor,
+            accept=accept, transit_floor=transit_floor, grip_depth=grip_depth,
         )
         if plan is None:
             bot.event("rim_route_unavailable", rim=rim.center, target=target)
@@ -182,6 +183,7 @@ def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None,
             return False
         if 0.032 <= bot.width < 0.45:
             break
+        slipped = bot.width < 0.032
         bot.event("rim_aperture_inconsistent", width=bot.width)
         if attempt or bot.steps > 1550:
             return False
@@ -200,6 +202,9 @@ def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None,
             return False
         avoid = plan.grip[:2] - rim.center[:2]
         avoid = avoid / np.linalg.norm(avoid)
+        if slipped:
+            # A slip to empty pinch after closing on a tapered or heavier rim retries deeper.
+            grip_depth = 0.013
         rim = fresh[0]
     if on_lift is not None:
         plan = on_lift(rim, plan)
@@ -313,8 +318,19 @@ def _close_drawer(
     at_approach=False,
     level="bottom",
     require_bowl_inside=True,
+    state_machine=None,
 ):
-    """Use a closed jaw as a pusher and inspect residual travel after withdrawal."""
+    """Use a closed jaw as a pusher and inspect residual travel after withdrawal.
+
+    Routes stalled/interrupted rail pushes through the shared safe_contact_unload
+    helper (second independent contact surface alongside dish corridor pushing).
+    """
+    from .contact_state import ContactPhase, ContactStateMachine, safe_contact_unload
+    from .kitchen_vision import Unresolved
+
+    sm = state_machine or ContactStateMachine(phase=ContactPhase.EMPTY_HAND, target_role=f"{level}_drawer")
+    if not sm.can_regrasp():
+        return False
     # A vertical wrist puts the palm into the open panel before either
     # fingertip reaches the rail. Tip the hand to clear the panel
     # and keep both closed jaws at the same height along the bar.
@@ -340,13 +356,95 @@ def _close_drawer(
     reference = closed_handle[1]
     for attempt in range(2):
         poke = np.array([behind[0], reference - 0.010 + 0.004 * attempt, behind[2]])
-        bot.move(poke, R, speed=0.004, tol=0.0009, max_steps=95)
-        bot.hold(6)
-        if not _move(bot, bot.p - 0.062 * across, R):
-            return False
-        end = rail(bot.observe(), roof, level)
-        residual = None if end is None else reference - end[1]
-        bot.event("rail_after_push", handle=end, residual=residual, attempt=attempt, level=level)
+        if sm.phase in (ContactPhase.EMPTY_HAND, ContactPhase.CONFIRMED_RELEASED):
+            sm.transition(
+                ContactPhase.CONTACT_ADVANCING,
+                step=int(bot.steps),
+                target_role=f"{level}_drawer",
+                reason=f"drawer_push_attempt_{attempt}",
+            )
+        reached = bot.move(poke, R, speed=0.004, tol=0.0009, max_steps=95)
+        res_m = float(np.linalg.norm(bot.p - poke))
+        stalled = not reached
+        if stalled:
+            sm.transition(
+                ContactPhase.STALLED_OR_BLOCKED,
+                step=int(bot.steps),
+                reason="drawer_push_incomplete",
+                evidence={"residual_m": res_m, "attempt": attempt},
+            )
+            retreat_pt = bot.p - 0.062 * across
+            def _rail_localize(b):
+                seen = rail(b.observe(), roof, level)
+                if seen is None or not np.isfinite(seen).all():
+                    return None
+                return {"xyz": seen, "source": "rgb_d_rail"}
+
+            def _rail_confirmation(b, measured):
+                # This is the primary fixed camera, never a wrist confirmation.
+                return {"camera": "agentview", "source": measured["source"],
+                        "confirmed": True, "xyz": measured["xyz"].tolist()}
+
+            def _rail_post(b, before_handle):
+                after = rail(b.observe(), roof, level)
+                residual = None if after is None else reference - after[1]
+                b.event(
+                    "rail_after_push",
+                    handle=after,
+                    residual=residual,
+                    attempt=attempt,
+                    level=level,
+                    pre_retreat_source=before_handle["source"],
+                )
+                return (
+                    after is not None and bool(np.isfinite(after).all()),
+                    {
+                        "handle": None if after is None else after.tolist(),
+                        "residual": residual,
+                        "pre_retreat_source": before_handle["source"],
+                    },
+                )
+
+            try:
+                outcome = safe_contact_unload(
+                    bot,
+                    target=poke,
+                    localize_fn=_rail_localize,
+                    retreat_pose=retreat_pt,
+                    retreat_rotation=R,
+                    confirm_view_fn=_rail_confirmation,
+                    post_check_fn=_rail_post,
+                    min_budget_ticks=40,
+                    require_open_jaw=False,
+                    require_downward_wrist=False,
+                    max_contact_z=None,
+                    state_machine=sm,
+                    event_name="drawer_push_unload",
+                    role=f"{level}_drawer",
+                    goto_fn=lambda b, p, rot, _spd: _move(b, p, rot, max_steps=b.limit - b.steps - 8),
+                    route_fn=lambda b, poses: all(
+                        cartesian_path(b.p, b.R, b.q, pt, rot) is not None for pt, rot in poses
+                    ),
+                )
+            except Unresolved:
+                return False
+            residual = outcome["post_check"].get("residual")
+        else:
+            bot.hold(6)
+            if not _move(bot, bot.p - 0.062 * across, R):
+                return False
+            end = rail(bot.observe(), roof, level)
+            residual = None if end is None else reference - end[1]
+            bot.event("rail_after_push", handle=end, residual=residual, attempt=attempt, level=level)
+            if end is None or not np.isfinite(end).all():
+                sm.transition(ContactPhase.EVIDENCE_UNKNOWN, step=bot.steps, reason="rail_missing")
+                return False
+            sm.transition(
+                ContactPhase.EMPTY_HAND,
+                step=int(bot.steps),
+                reason="drawer_push_reached_and_retreated",
+                evidence={"retreated": True, "reobserved": True},
+            )
         if residual is None or residual < 0.0008 or residual > 0.025:
             break
     if not _move(bot, bot.p + 0.125 * _Z, R):

@@ -165,7 +165,7 @@ def main():
             root.mkdir(parents=True)
             bundle = snapshot(root)
             manifest = read(root / "sources.json")
-            alternative = Path("examples/vericap/libero40_development") / f"{args.proposal}.py"
+            alternative = Path(__file__).with_name("vericap_libero40_proposals") / f"{args.proposal}.py"
             for target, source in (
                 ("oven_support.py", parent / LIBRARY / "kitchen_oven.py"),
                 ("kitchen_oven.py", alternative),

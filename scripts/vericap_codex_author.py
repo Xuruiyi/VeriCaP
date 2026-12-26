@@ -25,6 +25,14 @@ from cap_harness.vericap.programs.author_backend import (
     sanitize_diagnostic,
     sha256_bytes,
 )
+from cap_harness.vericap.programs.author_ledger import (
+    STOPPED_R8_LEDGER_SHA256,
+    AttemptLifecycleState,
+    CrossLedgerDuplicateError,
+    check_cross_ledger_dedup,
+    classify_attempt_lifecycle,
+    read_ledger_strict,
+)
 from cap_harness.vericap.programs.author_settings import ASTRA_MODEL, DEVELOPMENT_EFFORT
 
 # The two interrupted submissions have no queryable service identifier. Their
@@ -45,10 +53,31 @@ INTERRUPTED_ID = "b47e57419b154173a3b1f12f986c3790"
 INTERRUPTED_REQUEST = "70005f4610ba275595396faf5a995ae21f5fd271d465a4927c43f8e0260ee183"
 INTERRUPTED_VIEW = "d5866503ae18fc03f1bb0fa0fb649e41c414b473fe472894b025600b0837c182"
 ACTIVE_NAME = "attempts-r8.jsonl"
+STOPPED_R8_LEDGER = JOURNAL / ACTIVE_NAME
 # Disjoint from the two older charges checked against PREVIOUS. The timeout
 # also retires the image shared with the successful first turn.
 STOPPED_REQUEST = "944322fa4fab7f720abc23f6187c560356f3576c1997b019d183aca0a127bdff"
 STOPPED_VIEW = "822099f20e3026a012e497e7c07027a2ac0214e89867bd170963ee3daaf271ee"
+
+
+def stopped_recovery():
+    """Verify the stopped r8 ledger remains strictly immutable and unresolved."""
+    raw = STOPPED_R8_LEDGER.read_bytes()
+    if sha256_bytes(raw) != STOPPED_R8_LEDGER_SHA256:
+        raise AuthorAttemptError("stopped r8 author ledger changed")
+    rows = [json.loads(line) for line in raw.splitlines()]
+    last = rows[-1]
+    if (
+        last["attempt_id"] != "0d85fee12ba54629bc742c0862471f20"
+        or last["phase"] != "finished"
+        or last["status"] != "failed"
+        or last.get("delivery_uncertain") is not True
+        or last.get("usage_unknown") is not True
+        or last["request_sha256"] != STOPPED_REQUEST
+        or last["view_sha256"] != STOPPED_VIEW
+    ):
+        raise AuthorAttemptError("inconsistent stopped r8 delivery record")
+    return rows
 
 
 def closed_recovery():
@@ -65,11 +94,20 @@ def closed_recovery():
     return rows
 
 
-def check_retired(request_digest, view_digest):
+def check_retired(request_digest, view_digest, *, attempt_id=None, extra_ledgers=()):
     if (request_digest in RETIRED_INPUTS or view_digest in RETIRED_INPUTS.values()
             or request_digest in (INTERRUPTED_REQUEST, STOPPED_REQUEST)
             or view_digest in (INTERRUPTED_VIEW, STOPPED_VIEW)):
         raise AuthorAttemptError("retired request or view")
+    try:
+        check_cross_ledger_dedup(
+            request_digest,
+            view_digest,
+            attempt_id=attempt_id,
+            ledgers=tuple(extra_ledgers),
+        )
+    except CrossLedgerDuplicateError as exc:
+        raise AuthorAttemptError(f"retired request or view ({exc})") from exc
 
 
 def command():
@@ -362,7 +400,7 @@ def book(path, rec, *, previous=None, recovery_limit=8):
     if previous is not None:
         if previous.resolve() == path.resolve():
             raise AuthorAttemptError("the closed ledger is read-only")
-        prior = [json.loads(line) for line in previous.read_text().splitlines()]
+        prior = read_ledger_strict(previous)
         if (
             len(prior) != 12
             or {r["request_sha256"]: r["view_sha256"] for r in prior if r.get("delivery_uncertain")}
@@ -371,6 +409,8 @@ def book(path, rec, *, previous=None, recovery_limit=8):
             raise AuthorAttemptError("historical charges do not match")
     if path.resolve() == CLOSED_LEDGER.resolve():
         raise AuthorAttemptError("the interrupted ledger is read-only")
+    if path.resolve() == STOPPED_R8_LEDGER.resolve():
+        raise AuthorAttemptError("the stopped r8 ledger is read-only")
     interrupted = []
     if path.resolve() == CLOSED_LEDGER.with_name(ACTIVE_NAME).resolve():
         if previous is None or previous.resolve() != PREVIOUS.resolve():
@@ -379,8 +419,8 @@ def book(path, rec, *, previous=None, recovery_limit=8):
         prior.extend(archived[:-1])
         interrupted.append(archived[-1])
     with path.open("a+", encoding="utf-8") as f:
-        f.seek(0)
-        rows = prior + [json.loads(line) for line in f]
+        rows = prior + read_ledger_strict(path)
+        f.seek(0, os.SEEK_END)
         starts = [r for r in rows if r["phase"] == "started"]
         if not starts or starts[0]["attempt_id"] != "2b096ac75c5243e8b46d9999c376c3c4":
             raise AuthorAttemptError("missing historical charge")
@@ -396,7 +436,9 @@ def book(path, rec, *, previous=None, recovery_limit=8):
             "attempt_number",
         )
         if rec["phase"] == "started":
-            check_retired(rec["request_sha256"], rec["view_sha256"])
+            check_retired(rec["request_sha256"], rec["view_sha256"], attempt_id=rec.get("attempt_id"))
+            if not rec.get("attempt_id"):
+                raise AuthorAttemptError("missing attempt id")
             if (
                 len(rows) != 2 * len(starts)
                 or len({r["attempt_id"] for r in starts}) != len(starts)
@@ -516,6 +558,8 @@ class CodexAuthor(AuthorBackend):
         payload = canonical_request_bytes(request)
         request_digest, view_digest = sha256_bytes(payload), sha256_bytes(png)
         check_retired(request_digest, view_digest)
+        if self.ledger.resolve() == STOPPED_R8_LEDGER.resolve():
+            raise AuthorAttemptError("the stopped r8 ledger is read-only")
         args = command()
         rec = dict(
             attempt_id=uuid.uuid4().hex,
@@ -551,7 +595,17 @@ class CodexAuthor(AuthorBackend):
                         window = self.before_submission()
                     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
                         reason = str(exc) if isinstance(exc, QuotaUnavailable) else type(exc).__name__
-                        raise AuthorAttemptError(f"subscription quota unavailable or paused ({reason})") from exc
+                        err_cls = exc.error_class if isinstance(exc, QuotaUnavailable) else type(exc).__name__
+                        quota_meta = {
+                            "quota_reason": reason,
+                            "quota_error_class": err_cls,
+                            "lifecycle_state": AttemptLifecycleState.NOT_SUBMITTED.value,
+                            "submitted": False,
+                        }
+                        raise AuthorAttemptError(
+                            f"subscription quota unavailable or paused ({reason}; class={err_cls})",
+                            attempt_record=quota_meta,
+                        ) from exc
                     rec["quota_checked"] = window
                     queued_record["quota_checked"] = window
 
@@ -608,6 +662,7 @@ class CodexAuthor(AuthorBackend):
                         else getattr(exc, "returncode", None),
                         failure_type=type(exc).__name__,
                     )
+                    failure["lifecycle_state"] = classify_attempt_lifecycle(failure, stream_path=receipt).value
                     persist(failure)
                     raise AuthorAttemptError(
                         failure["failure_class"], attempt_record=failure
@@ -623,6 +678,7 @@ class CodexAuthor(AuthorBackend):
                     isolation_violation=False,
                     reported_model=None,
                     reported_effort=None,
+                    lifecycle_state=AttemptLifecycleState.SERVICE_TERMINAL.value,
                 )
                 persist(dict(rec, phase="finished", status="succeeded"))
         meta = self._base_meta(request, png, raw_output=raw, extra=rec)

@@ -14,13 +14,16 @@ from dataclasses import dataclass, field
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 import time
 from typing import Any
+import unicodedata
 from urllib import error as urlerror
 from urllib import request as urlrequest
 import uuid
@@ -31,9 +34,9 @@ from PIL import Image
 from cap_harness.artifacts import atomic_json
 
 from .author_settings import (
+    AGY_DEVELOPMENT_EFFORT,
     AGY_MODEL,
     ASTRA_MODEL,
-    DEVELOPMENT_EFFORT,
     FORMAL_EFFORT,
     author_settings,
 )
@@ -74,6 +77,526 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _RATE_LIMIT_RE = re.compile(
     r"(?i)(?:\b429\b|resource[_\s-]?exhausted|rate[_\s-]?limit|too many requests|quota exceeded|capacity exceeded)"
 )
+
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+ALLOWED_AGY_TOOLS: frozenset[str] = frozenset({"read_file", "view_file"})
+_ALLOWED_SUBPROCESS_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LANGUAGE",
+        "TERM",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "FTP_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "ftp_proxy",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+    }
+)
+
+
+def _sanitized_agy_env() -> dict[str, str]:
+    """Return a minimal allowlisted environment for agy CLI subprocesses."""
+    env: dict[str, str] = {}
+    for key, val in os.environ.items():
+        if key in _ALLOWED_SUBPROCESS_ENV_KEYS or key.startswith("LC_"):
+            env[key] = val
+    return env
+
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_ALLOWED_PUBLIC_REQUEST_FIELDS = frozenset(
+    {
+        "instruction",
+        "remaining",
+        "turn",
+        "completed",
+        "reason",
+        "prompt",
+        "arm",
+        "time_s",
+        "failure_category",
+        "alternatives",
+        "failure_evidence",
+        "remaining_goals",
+        "conflict_report",
+    }
+)
+_ALLOWED_ARM_KEYS = frozenset(
+    {
+        "joints",
+        "limits",
+        "tool",
+        "frame",
+        "period_s",
+        "gripper_indices",
+        "open_command",
+        "closed_command",
+        "hold",
+    }
+)
+_ALLOWED_CONFLICT_REPORT_KEYS = frozenset(
+    {
+        "clause_spans",
+        "evidence_checks",
+        "extra_goals",
+        "instruction",
+        "missing_goals",
+        "order_errors",
+        "proposed_goals",
+        "proposed_refusal",
+        "referent_mismatches",
+        "relation_mismatches",
+        "rule_goals",
+        "rule_reason",
+        "rule_status",
+        "unexplained_requirements",
+        "unexplained_tokens",
+        "ungrounded_proposed_goals",
+        "unknown_roles",
+    }
+)
+_ALLOWED_CLAUSE_SPAN_KEYS = frozenset(
+    {"clause", "verb", "targets", "subject", "subjects", "target", "relation"}
+)
+_ALLOWED_EVIDENCE_CHECK_KEYS = frozenset({"clause", "evidence_span", "goal", "grounded"})
+_ALLOWED_FAILURE_EVIDENCE_KEYS = frozenset(
+    {
+        "bowl_xy",
+        "bowls",
+        "camera",
+        "conflict_report",
+        "contact_phase",
+        "count",
+        "coverage_errors",
+        "diagnosis",
+        "displacement_3d_m",
+        "displacement_xy_m",
+        "edge_points",
+        "end_xy",
+        "error_category",
+        "evidence_source",
+        "expected_color",
+        "facing",
+        "goal",
+        "handle_xy",
+        "item",
+        "kind",
+        "label",
+        "margin_m",
+        "method",
+        "missing",
+        "missing_skills",
+        "near",
+        "object_evidence",
+        "observed_at",
+        "obstacle_points",
+        "occupied",
+        "open_verified",
+        "opening",
+        "opening_step",
+        "pending",
+        "permission_errors",
+        "plate_count",
+        "protected_role",
+        "recoverable",
+        "ref_xy",
+        "reobserved",
+        "residual",
+        "resolution",
+        "retreated",
+        "rim",
+        "role",
+        "secondary_view",
+        "side",
+        "skill_status",
+        "spatial_ref",
+        "stage",
+        "stale",
+        "subject",
+        "target",
+        "tilted_risk",
+        "top_risk",
+        "verdict",
+        "visible",
+        "visible_bowls",
+        "visible_plates",
+        "width",
+        "y_gap_m",
+    }
+)
+_FORBIDDEN_REQUEST_KEYS = frozenset(
+    {
+        "scene",
+        "seed",
+        "suite",
+        "task_id",
+        "directory",
+        "dir",
+        "group",
+        "test_label",
+        "condition",
+        "split",
+        "case",
+        "batch",
+        "path",
+        "filepath",
+        "checkpoint",
+        "snapshot",
+        "expected_initial",
+        "ground_truth",
+        "answer",
+        "bddl",
+    }
+)
+_FORBIDDEN_TEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("probe_seed_label", re.compile(r"(?i)public[-_/ ]?dev[-_/ ]?probe[-_/ ]?seed|channel[-_/ ]?probe|dev[-_/ ]?drill|test[-_/ ]?label|future[-_/ ]?130")),
+    ("artifact_path", re.compile(r"(?i)validation-artifacts|results/vericap-stage5|/home/|(?:/var)?/tmp/vericap-")),
+    ("benchmark_suite", re.compile(r"(?i)\blibero[._\-/ ]?(?:10|90|spatial|object|goal|pro|practice)\b")),
+    ("split_case_label", re.compile(r"(?i)\b(?:Original|Single|Combination)[_/\- ]?\d+\b")),
+    ("seed_literal", re.compile(r"(?i)\bseed(?:[_\s:=]+\d+|\d{5,})")),
+    ("private_label", re.compile(
+        r"(?i)\b(?:scene|case|group|batch|seed|suite|split|path|dir(?:ectory)?|task[_ -]?id|test[_ -]?label)"
+        r"""["']?\s*[:=]"""
+    )),
+    ("local_path", re.compile(r"""(?:^|[\s"'(=])(?:[A-Za-z]:[\\/]|(?:~|\.\.?)?/)[\w.-]""")),
+    ("private_key_mention", re.compile(r"(?i)\btask_id\b|\bground_truth\b")),
+)
+_SCI_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]?\d+(?:\.\d+)?[eE][+-]?\d+(?![A-Za-z0-9_])")
+_DOT_FLOAT_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]?(\d+\.\d+)(?![A-Za-z0-9_])")
+_EIGHT_DIGIT_RE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
+_NINE_PLUS_DIGIT_RE = re.compile(r"(?<!\d)(\d{9,})(?!\d)")
+_HEX_SEED_RE = re.compile(r"(?<![A-Za-z0-9_])0[xX]([0-9a-fA-F]{6,8})(?![A-Za-z0-9_])")
+_B64_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{16,}={0,2})(?![A-Za-z0-9+/=])")
+_ZERO_FRAC_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9_.])0\.$")
+_FORBIDDEN_PNG_CHUNKS = frozenset({b"tEXt", b"zTXt", b"iTXt", b"eXIf"})
+_HOMOGLYPH_MAP = str.maketrans(
+    {
+        "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
+        "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0455": "s", "\u0458": "j",
+        "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K", "\u041c": "M",
+        "\u041d": "H", "\u041e": "O", "\u0420": "P", "\u0421": "C", "\u0422": "T",
+        "\u0423": "Y", "\u0425": "X",
+        "\u03b1": "a", "\u03b5": "e", "\u03bf": "o", "\u03c1": "p", "\u03c7": "x",
+    }
+)
+
+
+def _strip_invisible_and_homoglyphs(text: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", text)
+    stripped = "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
+    return stripped.translate(_HOMOGLYPH_MAP)
+
+
+def _validate_png_bytes(png: bytes) -> None:
+    if not isinstance(png, (bytes, bytearray)) or not png.startswith(_PNG_MAGIC):
+        raise AuthorAttemptError("invalid public agy request: invalid public PNG signature")
+    # Parse raw PNG chunks to block metadata leaks (tEXt/zTXt/iTXt/eXIf) and trailing bytes after IEND.
+    offset = len(_PNG_MAGIC)
+    saw_iend = False
+    while offset < len(png):
+        if offset + 8 > len(png):
+            raise AuthorAttemptError("invalid public agy request: truncated PNG chunk header")
+        length, ctype = struct.unpack(">I4s", png[offset : offset + 8])
+        offset += 8
+        if offset + length + 4 > len(png):
+            raise AuthorAttemptError("invalid public agy request: truncated PNG chunk payload")
+        if ctype in _FORBIDDEN_PNG_CHUNKS:
+            raise AuthorAttemptError(
+                f"invalid public agy request: forbidden PNG metadata chunk {ctype.decode('ascii', errors='replace')}"
+            )
+        offset += length + 4
+        if ctype == b"IEND":
+            saw_iend = True
+            if offset != len(png):
+                raise AuthorAttemptError("invalid public agy request: trailing bytes after PNG IEND")
+            break
+    if not saw_iend:
+        raise AuthorAttemptError("invalid public agy request: missing PNG IEND chunk")
+    try:
+        with Image.open(io.BytesIO(png)) as img:
+            if img.format != "PNG":
+                raise AuthorAttemptError("invalid public agy request: image is not PNG")
+            img.load()
+            if img.width <= 0 or img.height <= 0:
+                raise AuthorAttemptError("invalid public agy request: empty PNG dimensions")
+    except AuthorAttemptError:
+        raise
+    except Exception as exc:
+        raise AuthorAttemptError(
+            f"invalid public agy request: corrupt public PNG ({type(exc).__name__})"
+        ) from exc
+
+
+def _is_seed_range_number(val: float) -> bool:
+    return math.isfinite(val) and 10_000_000 <= abs(val) < 100_000_000
+
+
+def _scan_text_for_forbidden(text: str, loc: str, *, _depth: int = 0) -> None:
+    norm = _strip_invisible_and_homoglyphs(text)
+    for tag, pat in _FORBIDDEN_TEXT_PATTERNS:
+        if pat.search(norm):
+            raise AuthorAttemptError(
+                f"invalid public agy request forbidden text ({tag}) at {loc}"
+            )
+    folded = re.sub(r"(?<=\d)[ \t\u00a0\u2009\u202f\-_,]+(?=\d)", "", norm)
+    for m in _SCI_NUM_RE.finditer(folded):
+        try:
+            if _is_seed_range_number(float(m.group(0))):
+                raise AuthorAttemptError(
+                    f"invalid public agy request forbidden text (seed_literal) at {loc}"
+                )
+        except ValueError:
+            continue
+    for m in _DOT_FLOAT_RE.finditer(folded):
+        try:
+            if _is_seed_range_number(float(m.group(1))):
+                raise AuthorAttemptError(
+                    f"invalid public agy request forbidden text (seed_literal) at {loc}"
+                )
+        except ValueError:
+            continue
+    for m in _EIGHT_DIGIT_RE.finditer(folded):
+        prefix = folded[: m.start()]
+        if _ZERO_FRAC_PREFIX_RE.search(prefix) and not re.match(r"^[689]\d{7}$", m.group(1)):
+            continue
+        raise AuthorAttemptError(
+            f"invalid public agy request forbidden text (seed_literal) at {loc}"
+        )
+    if _NINE_PLUS_DIGIT_RE.search(folded):
+        raise AuthorAttemptError(
+            f"invalid public agy request forbidden text (seed_literal) at {loc}"
+        )
+    for m in _HEX_SEED_RE.finditer(norm):
+        try:
+            if _is_seed_range_number(int(m.group(1), 16)):
+                raise AuthorAttemptError(
+                    f"invalid public agy request forbidden text (seed_literal) at {loc}"
+                )
+        except ValueError:
+            continue
+    if _depth == 0:
+        for m in _B64_TOKEN_RE.finditer(text):
+            tok = m.group(1)
+            if len(tok) % 4 != 0:
+                continue
+            try:
+                dec = base64.b64decode(tok, validate=True)
+                dec_txt = dec.decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                # Not valid UTF-8 base64; ignore non-encoded tokens.
+                dec_txt = ""
+            if dec_txt and all(ch.isprintable() or ch in "\r\n\t " for ch in dec_txt):
+                for tag, pat in _FORBIDDEN_TEXT_PATTERNS:
+                    if pat.search(_strip_invisible_and_homoglyphs(dec_txt)):
+                        raise AuthorAttemptError(
+                            f"invalid public agy request forbidden encoded text ({tag}) at {loc}"
+                        )
+
+
+def _is_finite_real(val: Any) -> bool:
+    return type(val) in (int, float) and math.isfinite(val)
+
+
+def _validate_simple_value(val: Any, loc: str, depth: int = 0) -> None:
+    if depth > 4:
+        raise AuthorAttemptError(f"invalid public agy request nesting depth at {loc}")
+    if val is None or isinstance(val, (bool, str)):
+        return
+    if type(val) in (int, float):
+        if not math.isfinite(val):
+            raise AuthorAttemptError(f"invalid public agy request non-finite number at {loc}")
+        return
+    if isinstance(val, (list, tuple)):
+        for idx, item in enumerate(val):
+            _validate_simple_value(item, f"{loc}[{idx}]", depth + 1)
+        return
+    raise AuthorAttemptError(f"invalid public agy request value type at {loc}")
+
+
+def _validate_conflict_report(report: Any, loc: str) -> None:
+    if not isinstance(report, dict):
+        raise AuthorAttemptError(f"invalid public agy request schema at {loc}: expected dict")
+    extra = sorted(set(report) - _ALLOWED_CONFLICT_REPORT_KEYS)
+    if extra:
+        raise AuthorAttemptError(f"invalid public agy request undeclared keys {extra} at {loc}")
+    for k, v in report.items():
+        if k == "evidence_checks":
+            if not isinstance(v, (list, tuple)):
+                raise AuthorAttemptError(f"invalid public agy request schema at {loc}.{k}")
+            for idx, item in enumerate(v):
+                if not isinstance(item, dict) or not set(item).issubset(_ALLOWED_EVIDENCE_CHECK_KEYS):
+                    raise AuthorAttemptError(
+                        f"invalid public agy request undeclared keys at {loc}.{k}[{idx}]"
+                    )
+                for sk, sv in item.items():
+                    _validate_simple_value(sv, f"{loc}.{k}[{idx}].{sk}", 1)
+        elif k == "clause_spans":
+            if not isinstance(v, (list, tuple)):
+                raise AuthorAttemptError(f"invalid public agy request schema at {loc}.{k}")
+            for idx, item in enumerate(v):
+                if isinstance(item, dict):
+                    if not set(item).issubset(_ALLOWED_CLAUSE_SPAN_KEYS):
+                        raise AuthorAttemptError(
+                            f"invalid public agy request undeclared keys at {loc}.{k}[{idx}]"
+                        )
+                    for sk, sv in item.items():
+                        _validate_simple_value(sv, f"{loc}.{k}[{idx}].{sk}", 1)
+                else:
+                    _validate_simple_value(item, f"{loc}.{k}[{idx}]", 1)
+        else:
+            _validate_simple_value(v, f"{loc}.{k}", 1)
+
+
+def validate_public_request_payload(
+    request: dict[str, Any],
+    png: bytes,
+    *,
+    prompt_override: str | None = None,
+    require_image: bool = True,
+) -> None:
+    """Fail-closed validation for anonymous public author requests (strict nested schema)."""
+    if not isinstance(request, dict):
+        raise AuthorAttemptError("invalid public agy request: expected mapping")
+    extra_keys = sorted(set(request) - _ALLOWED_PUBLIC_REQUEST_FIELDS)
+    if extra_keys:
+        raise AuthorAttemptError(f"invalid public agy request fields: {extra_keys}")
+    prompt = request.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise AuthorAttemptError("invalid public agy request: missing or empty prompt")
+    instruction = request.get("instruction")
+    if not isinstance(instruction, str) or not instruction.strip():
+        raise AuthorAttemptError("invalid public agy request: missing or empty instruction")
+    if require_image:
+        if not png:
+            raise AuthorAttemptError("invalid public agy request: missing public image")
+        _validate_png_bytes(png)
+
+    def _walk(obj: Any, loc: str) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if not isinstance(k, str) or not k.isascii():
+                    raise AuthorAttemptError(f"invalid public agy request key type at {loc}")
+                norm_k = re.sub(r"[\s-]+", "_", _strip_invisible_and_homoglyphs(k).strip().lower())
+                if norm_k in _FORBIDDEN_REQUEST_KEYS:
+                    raise AuthorAttemptError(f"invalid public agy request forbidden key '{k}' at {loc}")
+                _walk(k, loc)
+                _walk(v, f"{loc}.{k}")
+        elif isinstance(obj, (list, tuple)):
+            for idx, item in enumerate(obj):
+                _walk(item, f"{loc}[{idx}]")
+        elif isinstance(obj, bool):
+            return
+        elif isinstance(obj, (float, int)):
+            if isinstance(obj, float) and not math.isfinite(obj):
+                raise AuthorAttemptError(f"invalid public agy request non-finite float at {loc}")
+            if _is_seed_range_number(obj):
+                raise AuthorAttemptError(f"invalid public agy request seed literal at {loc}")
+        elif isinstance(obj, str):
+            _scan_text_for_forbidden(obj, loc)
+        elif obj is not None:
+            raise AuthorAttemptError(f"invalid public agy request unsupported type at {loc}")
+
+    _walk(request, "request")
+
+    # Strict recursive schema checks for all known public fields.
+    if "remaining" in request and (type(request["remaining"]) is not int or request["remaining"] < 0):
+        raise AuthorAttemptError("invalid public agy request schema at request.remaining")
+    if "turn" in request and (type(request["turn"]) is not int or request["turn"] < 0):
+        raise AuthorAttemptError("invalid public agy request schema at request.turn")
+    if "time_s" in request and (not _is_finite_real(request["time_s"]) or request["time_s"] < 0):
+        raise AuthorAttemptError("invalid public agy request schema at request.time_s")
+    for str_field in ("reason", "failure_category"):
+        if str_field in request and not isinstance(request[str_field], str):
+            raise AuthorAttemptError(f"invalid public agy request schema at request.{str_field}")
+    if "completed" in request:
+        comp = request["completed"]
+        if not isinstance(comp, dict) or not all(
+            isinstance(k, str) and type(v) is int and v >= 0 for k, v in comp.items()
+        ):
+            raise AuthorAttemptError("invalid public agy request schema at request.completed")
+    for list_field in ("alternatives", "remaining_goals"):
+        if list_field in request:
+            lst = request[list_field]
+            if not isinstance(lst, (list, tuple)) or not all(isinstance(x, str) for x in lst):
+                raise AuthorAttemptError(f"invalid public agy request schema at request.{list_field}")
+    if "arm" in request:
+        arm = request["arm"]
+        if not isinstance(arm, dict) or not set(arm).issubset(_ALLOWED_ARM_KEYS):
+            raise AuthorAttemptError("invalid public agy request schema at request.arm")
+        if "joints" in arm and (not isinstance(arm["joints"], (list, tuple)) or not all(isinstance(x, str) for x in arm["joints"])):
+            raise AuthorAttemptError("invalid public agy request schema at request.arm.joints")
+        if "gripper_indices" in arm and (not isinstance(arm["gripper_indices"], (list, tuple)) or not all(type(x) is int and x >= 0 for x in arm["gripper_indices"])):
+            raise AuthorAttemptError("invalid public agy request schema at request.arm.gripper_indices")
+        if "limits" in arm and (
+            not isinstance(arm["limits"], (list, tuple))
+            or not all(
+                isinstance(pair, (list, tuple)) and len(pair) == 2 and all(_is_finite_real(n) for n in pair)
+                for pair in arm["limits"]
+            )
+        ):
+            raise AuthorAttemptError("invalid public agy request schema at request.arm.limits")
+        for sf in ("tool", "frame", "hold"):
+            if sf in arm and not isinstance(arm[sf], str):
+                raise AuthorAttemptError(f"invalid public agy request schema at request.arm.{sf}")
+        for nf in ("period_s", "open_command", "closed_command"):
+            if nf in arm and not _is_finite_real(arm[nf]):
+                raise AuthorAttemptError(f"invalid public agy request schema at request.arm.{nf}")
+    if "conflict_report" in request:
+        _validate_conflict_report(request["conflict_report"], "request.conflict_report")
+    if "failure_evidence" in request:
+        fe = request["failure_evidence"]
+        if not isinstance(fe, dict):
+            raise AuthorAttemptError("invalid public agy request schema at request.failure_evidence")
+        extra_fe = sorted(set(fe) - _ALLOWED_FAILURE_EVIDENCE_KEYS)
+        if extra_fe:
+            raise AuthorAttemptError(
+                f"invalid public agy request undeclared keys {extra_fe} at request.failure_evidence"
+            )
+        for fk, fv in fe.items():
+            if fk == "conflict_report":
+                if fv is not None:
+                    _validate_conflict_report(fv, "request.failure_evidence.conflict_report")
+            else:
+                _validate_simple_value(fv, f"request.failure_evidence.{fk}", 1)
+
+    if prompt_override is not None:
+        if not isinstance(prompt_override, str) or not prompt_override.strip():
+            raise AuthorAttemptError("invalid public agy request: empty prompt_override")
+        _walk({"prompt_override": prompt_override}, "cli")
+
+
+def _audit_record_has_conflict(init: dict[str, Any], res: dict[str, Any], stream_effort: Any) -> list[str]:
+    reasons: list[str] = []
+    init_model = init.get("model")
+    if "model" in res and res.get("model") != init_model:
+        reasons.append("conflicting_model_field")
+    if "effort" in res and res.get("effort") != stream_effort:
+        reasons.append("conflicting_effort_field")
+    if init.get("conversation_id") and res.get("conversation_id") and init["conversation_id"] != res["conversation_id"]:
+        reasons.append("conflicting_conversation_id")
+    return reasons
 
 
 def sanitize_diagnostic(text: str | None, *, max_len: int = 400) -> str:
@@ -525,27 +1048,57 @@ class AgyCLIBackend(AuthorBackend):
         attempt_log_path: str | Path | None = None,
         attempt_callback: Callable[[dict[str, Any]], None] | None = None,
         lock_path: str | Path | None = None,
+        extra_ledgers: tuple[str | Path, ...] = (),
+        before_submission: Callable[[], Any] | None = None,
+        recovery_only: bool = False,
+        purpose: str | None = None,
+        max_attempts: int | None = None,
     ) -> None:
         self.model_id = model or os.environ.get("VERICAP_GEMINI_MODEL", AGY_MODEL)
+        if str(self.model_id).lower().startswith(("gpt-", "codex", "o1", "o3", "o4")):
+            raise ValueError(f"Codex/OpenAI model {self.model_id!r} forbidden in Google agy channel")
         self.timeout_s = float(timeout_s)
-        self.effort = effort or os.environ.get("VERICAP_AUTO_MODEL_EFFORT", DEVELOPMENT_EFFORT)
+        self.effort = effort or os.environ.get("VERICAP_AUTO_MODEL_EFFORT", AGY_DEVELOPMENT_EFFORT)
         self.attempt_log_path = Path(attempt_log_path) if attempt_log_path is not None else None
         self.attempt_callback = attempt_callback
+        self.extra_ledgers = tuple(Path(p) for p in extra_ledgers)
+        self.before_submission = before_submission
+        self.recovery_only = bool(recovery_only)
+        self.purpose = purpose or ("recovery" if self.recovery_only else "episode")
+        self.max_attempts = (2 if self.recovery_only else 3) if max_attempts is None else int(max_attempts)
+        self._sent_count = 0
         self.lock_path = (
             Path(lock_path)
             if lock_path is not None
             else Path(tempfile.gettempdir()) / "vericap-agy-cli.lock"
         )
+        if not self.model_id.startswith("gemini-"):
+            raise ValueError("agy requires a Google Gemini model")
         self.attempt_history: list[dict[str, Any]] = []
+
+    def cli_model_slug(self) -> str:
+        """Return the explicit agy CLI model+effort slug so the backend reports exact effort."""
+        eff = str(self.effort or "").strip().lower()
+        mid = str(self.model_id or "").strip()
+        if eff and not mid.endswith(f"-{eff}") and eff in ("low", "medium", "high", "xhigh"):
+            return f"{mid}-{eff}"
+        return mid
 
     def _record_attempt(self, record: dict[str, Any]) -> None:
         snap = dict(record)
         self.attempt_history.append(snap)
         if self.attempt_log_path is not None:
             self.attempt_log_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.attempt_log_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(snap, ensure_ascii=False) + "\n")
+            encoded = (json.dumps(snap, ensure_ascii=False) + "\n").encode("utf-8")
+            with self.attempt_log_path.open("ab+") as fh:
+                pos = fh.seek(0, os.SEEK_END)
+                fh.write(encoded)
                 fh.flush()
+                os.fsync(fh.fileno())
+                fh.seek(pos)
+                readback = fh.read()
+            if readback != encoded or json.loads(readback.decode("utf-8")) != snap:
+                raise RuntimeError("agy ledger write readback mismatch")
         if self.attempt_callback is not None:
             self.attempt_callback(snap)
 
@@ -571,39 +1124,48 @@ ALLOWED_FILES = {{
     os.path.realpath(os.path.join(WORKDIR, "view.png")),
 }}
 AUDIT_PATH = {str(audit_path)!r}
-ALLOWED_TOOLS = {{"read_file", "view_file"}}
+ALLOWED_TOOLS = {set(ALLOWED_AGY_TOOLS)!r}
+PATH_KEYS = {AgyCLIBackend._PATH_PARAM_KEYS!r}
+LINE_KEYS = {AgyCLIBackend._LINE_KEYS!r}
+
+def unique_pairs(items):
+    fields = dict(items)
+    if len(fields) != len(items):
+        raise ValueError("duplicate key")
+    return fields
 
 def _extract_path(tool_input):
     if not isinstance(tool_input, dict):
         return None
-    for key in ("Path", "path", "AbsolutePath", "file_path", "filepath", "target_file"):
-        val = tool_input.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    return None
+    paths = []
+    for key, val in tool_input.items():
+        if key in PATH_KEYS:
+            if not isinstance(val, str) or not val or val != val.strip() or "\\n" in val or "\\r" in val or "\\x00" in val:
+                return None
+            paths.append(val)
+        elif key == "ImageOptions":
+            if not isinstance(val, dict) or any(
+                k != "MediaResolution" or val[k] not in ("low", "medium", "high") for k in val
+            ):
+                return None
+        elif key not in LINE_KEYS or type(val) is not int or val < 0:
+            return None
+    return paths[0] if len(paths) == 1 else None
 
 def main():
     raw = sys.stdin.read()
     try:
-        payload = json.loads(raw) if raw.strip() else {{}}
-    except Exception:
+        payload = json.loads(raw, object_pairs_hook=unique_pairs)
+        if not isinstance(payload, dict) or not isinstance(payload.get("toolCall", {{}}), dict):
+            raise ValueError("invalid hook payload")
+    except (ValueError, RecursionError):
         payload = {{}}
-    tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {{}}
-    tool_name = str(
-        tc.get("name")
-        or payload.get("tool_name")
-        or payload.get("tool")
-        or ""
-    ).strip().lower()
-    tool_input = (
-        tc.get("args")
-        or tc.get("arguments")
-        or payload.get("tool_input")
-        or payload.get("input")
-        or payload.get("parameters")
-        or {{}}
-    )
-    raw_path = _extract_path(tool_input)
+    tc = payload.get("toolCall", {{}})
+    names = [d[k] for d, k in ((tc, "name"), (payload, "tool_name"), (payload, "tool")) if k in d]
+    inputs = [d[k] for d, k in ((tc, "args"), (tc, "arguments"), (payload, "tool_input"),
+                                 (payload, "input"), (payload, "parameters")) if k in d]
+    tool_name = names[0] if len(names) == 1 and isinstance(names[0], str) else ""
+    raw_path = _extract_path(inputs[0]) if len(inputs) == 1 else None
     resolved = None
     if raw_path is not None:
         candidate = raw_path if os.path.isabs(raw_path) else os.path.join(WORKDIR, raw_path)
@@ -659,6 +1221,8 @@ if __name__ == "__main__":
             "Follow request.json['prompt'] for request.json['instruction'] and the visible scene in view.png. "
             "Output ONLY the plain Python-subset code, with no prose."
         )
+        slug = self.cli_model_slug()
+        log_path = workdir / ".agy_cli.log"
         cmd = [
             "agy",
             "--no-server",
@@ -669,35 +1233,114 @@ if __name__ == "__main__":
             "auto",
             "--output-format",
             "stream-json",
+            "--log-file",
+            str(log_path),
             "--print-timeout",
             f"{int(self.timeout_s)}s",
             f"-p={prompt}",
         ]
-        if self.model_id:
-            cmd.extend(["--model", self.model_id])
-        if self.effort:
-            cmd.extend(["--effort", self.effort])
+        if slug:
+            cmd.extend(["--model", slug])
         return cmd
+
+    @staticmethod
+    def _parse_cli_log(log_path: Path) -> dict[str, Any]:
+        """Extract genuine backend-propagated model/effort labels from agy --log-file."""
+        if not log_path.is_file():
+            return {"present": False, "labels": [], "efforts": [], "sha256": None, "excerpt": []}
+        raw_bytes = log_path.read_bytes()
+        text = raw_bytes.decode("utf-8", errors="replace")
+        labels: list[str] = []
+        efforts: list[str] = []
+        excerpt: list[str] = []
+        label_re = re.compile(r'Propagating selected model override to backend:\s*label="([^"]+)"')
+        effort_re = re.compile(r"\((None|Low|Medium|High|XHigh|Max)\)\s*$", re.IGNORECASE)
+        for line in text.splitlines():
+            m = label_re.search(line)
+            if m:
+                lbl = m.group(1).strip()
+                if lbl not in labels:
+                    labels.append(lbl)
+                em = effort_re.search(lbl)
+                if em:
+                    ev = em.group(1).lower()
+                    if ev not in efforts:
+                        efforts.append(ev)
+                excerpt.append(sanitize_diagnostic(line, max_len=240))
+            elif "model_resolver.go" in line or "printmode.go" in line:
+                if "starting (" in line or "Resolving model" in line:
+                    excerpt.append(sanitize_diagnostic(line, max_len=240))
+        return {
+            "present": True,
+            "labels": labels,
+            "efforts": efforts,
+            "sha256": sha256_bytes(raw_bytes),
+            "excerpt": excerpt[:12],
+        }
 
     @staticmethod
     def _parse_stream_json(stdout: str) -> dict[str, Any]:
         available_tools: list[str] = []
         tool_calls: list[dict[str, Any]] = []
+        all_tool_events: list[dict[str, Any]] = []
         by_step_index: dict[Any, dict[str, Any]] = {}
         result_payload: dict[str, Any] = {}
         init_payload: dict[str, Any] = {}
+        from .author_ledger import LedgerIntegrityError, _strict_json_line
+
+        allowed_events = {"init", "step_update", "result"}
+        allowed_ev_keys = {"event", "conversation_id", "init", "step_update", "result"}
+        allowed_su_keys = {
+            "conversation_id",
+            "step_index",
+            "state",
+            "step_type",
+            "duration_seconds",
+            "usage",
+            "tool_name",
+            "tool_info",
+            "text_delta",
+        }
+        allowed_tinfo_keys = {"name", "parameters", "output", "error"}
+        allowed_step_types = {"user_input", "agent_response", "tool"}
+        allowed_tool_names = ALLOWED_AGY_TOOLS
+        issues = []
+        conversation_id = None
         for line in stdout.splitlines():
             s = line.strip()
-            if not s or not s.startswith("{"):
+            if not s:
                 continue
             try:
-                ev = json.loads(s)
-            except json.JSONDecodeError:
+                ev = _strict_json_line(s)
+            except (ValueError, LedgerIntegrityError, RecursionError):
+                issues.append("malformed_stream")
                 continue
-            if not isinstance(ev, dict):
-                continue
+            if result_payload:
+                issues.append("event_after_terminal")
             kind = ev.get("event")
+            if kind not in allowed_events:
+                issues.append("response_without_result" if "response" in ev else "unexpected_stream_event")
+                continue
+            if not set(ev).issubset(allowed_ev_keys):
+                issues.append("unexpected_stream_key")
+                continue
+            if set(ev) - {"event", "conversation_id", kind}:
+                issues.append("conflicting_stream_payload")
+            payload = ev.get(kind)
+            if not isinstance(payload, dict):
+                issues.append("invalid_stream_payload")
+                continue
+            for source in (ev, payload):
+                if "conversation_id" in source:
+                    cid = source["conversation_id"]
+                    if not isinstance(cid, str) or not cid.strip() or (
+                        conversation_id is not None and conversation_id != cid
+                    ):
+                        issues.append("conflicting_conversation_id")
+                    conversation_id = cid
             if kind == "init":
+                if init_payload:
+                    issues.append("duplicate_stream_init")
                 inner = ev.get("init") if isinstance(ev.get("init"), dict) else ev
                 init_payload = dict(inner)
                 if "conversation_id" in ev and "conversation_id" not in init_payload:
@@ -706,41 +1349,131 @@ if __name__ == "__main__":
                     available_tools = [str(t) for t in inner["tools"]]
             elif kind == "step_update":
                 su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else ev
-                if su.get("step_type") == "tool" or su.get("tool_name"):
-                    tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
-                    tname = str(su.get("tool_name") or tinfo.get("name") or "")
-                    if tname:
-                        sidx = su.get("step_index")
-                        entry = {
-                            "step_index": sidx,
-                            "tool_name": tname,
-                            "parameters": tinfo.get("parameters") or {},
-                            "state": su.get("state"),
-                            "error": tinfo.get("error"),
-                        }
-                        by_step_index[sidx] = entry
+                if "parameters" in su or "parameters" in ev:
+                    issues.append("unexpected_top_level_parameters")
+                if not set(su).issubset(allowed_su_keys):
+                    issues.append("unexpected_step_update_key")
+                step_type = su.get("step_type")
+                raw_tinfo = su.get("tool_info")
+                if raw_tinfo is not None and not isinstance(raw_tinfo, dict):
+                    issues.append("invalid_tool_info")
+                    continue
+                tinfo = raw_tinfo if isinstance(raw_tinfo, dict) else {}
+                if tinfo and not set(tinfo).issubset(allowed_tinfo_keys):
+                    issues.append("unexpected_tool_info_key")
+                su_tname = su.get("tool_name")
+                ti_tname = tinfo.get("name")
+                if su_tname is not None and not isinstance(su_tname, str):
+                    issues.append("invalid_tool_name")
+                    continue
+                if ti_tname is not None and not isinstance(ti_tname, str):
+                    issues.append("invalid_tool_name")
+                    continue
+                su_clean = su_tname.strip() if isinstance(su_tname, str) else ""
+                ti_clean = ti_tname.strip() if isinstance(ti_tname, str) else ""
+                if step_type == "tool" or su_tname is not None or ti_tname is not None:
+                    if step_type != "tool":
+                        issues.append("unexpected_step_type")
+                    if (su_tname is not None and not su_clean) or (ti_tname is not None and not ti_clean):
+                        issues.append("invalid_tool_name")
+                    if su_clean and ti_clean and su_clean != ti_clean:
+                        issues.append("conflicting_tool_name")
+                    for cand in (su_clean, ti_clean):
+                        if cand and cand not in allowed_tool_names:
+                            issues.append(f"forbidden_tool_step_update:{cand}")
+                    tname = su_clean or ti_clean
+                    if not tname:
+                        issues.append("missing_tool_name")
+                        continue
+                    sidx = su.get("step_index")
+                    if type(sidx) is not int or sidx < 0:
+                        issues.append("invalid_tool_index")
+                        continue
+                    raw_params = tinfo.get("parameters")
+                    if raw_params is not None and not isinstance(raw_params, dict):
+                        issues.append("invalid_tool_parameters")
+                        continue
+                    params_dict = raw_params if isinstance(raw_params, dict) else {}
+                    cur_paths, p_issues = AgyCLIBackend._extract_param_paths(params_dict)
+                    issues.extend(p_issues)
+                    if len(cur_paths) > 1:
+                        issues.append("ambiguous_tool_paths")
+                    entry = {
+                        "step_index": sidx,
+                        "tool_name": tname,
+                        "parameters": params_dict,
+                        "paths": cur_paths,
+                        "state": su.get("state"),
+                        "error": tinfo.get("error"),
+                    }
+                    all_tool_events.append(entry)
+                    prev = by_step_index.get(sidx)
+                    if prev is not None:
+                        prev_params_canon = json.dumps(prev.get("parameters") or {}, sort_keys=True, separators=(",", ":"))
+                        cur_params_canon = json.dumps(params_dict, sort_keys=True, separators=(",", ":"))
+                        if (prev["tool_name"] != tname or prev_params_canon != cur_params_canon
+                                or prev["error"] != entry["error"]):
+                            issues.append("conflicting_tool_step_update")
+                    by_step_index[sidx] = entry
+                elif raw_tinfo:
+                    issues.append("unexpected_tool_info_on_non_tool_step")
+                elif step_type not in allowed_step_types:
+                    issues.append("unexpected_step_type")
             elif kind == "result":
+                if result_payload:
+                    issues.append("duplicate_stream_result")
                 inner = ev.get("result") if isinstance(ev.get("result"), dict) else ev
                 result_payload = dict(inner)
-            elif "response" in ev and not result_payload:
-                result_payload = ev
+        issues.extend(_audit_record_has_conflict(
+            init_payload, result_payload, init_payload.get("effort", result_payload.get("effort"))
+        ))
         tool_calls = [by_step_index[k] for k in sorted(by_step_index, key=lambda x: (-1 if x is None else int(x)))]
         return {
             "init": init_payload,
+            "issues": issues,
             "available_tools": available_tools,
             "tool_calls": tool_calls,
+            "all_tool_events": all_tool_events,
             "result": result_payload,
         }
 
-    @staticmethod
-    def _extract_param_path(params: Any) -> str | None:
+    _PATH_PARAM_KEYS = ("Path", "path", "AbsolutePath", "file_path", "filepath", "target_file")
+    _LINE_KEYS = ("StartLine", "EndLine", "ByteOffset")
+
+    @classmethod
+    def _extract_param_paths(cls, params: Any) -> tuple[list[str], list[str]]:
         if not isinstance(params, dict):
+            return [], ["invalid_tool_parameters"]
+        paths: list[str] = []
+        p_issues: list[str] = []
+        for key, val in params.items():
+            if key in cls._PATH_PARAM_KEYS:
+                if (
+                    not isinstance(val, str)
+                    or not val
+                    or val != val.strip()
+                    or "\n" in val
+                    or "\r" in val
+                    or "\x00" in val
+                ):
+                    p_issues.append("invalid_tool_path_value")
+                else:
+                    paths.append(val)
+            elif key == "ImageOptions":
+                if not isinstance(val, dict) or any(
+                    k != "MediaResolution" or val[k] not in ("low", "medium", "high") for k in val
+                ):
+                    p_issues.append("invalid_image_options")
+            elif key not in cls._LINE_KEYS or type(val) is not int or val < 0:
+                p_issues.append(f"unexpected_tool_param_key:{key}")
+        return paths, p_issues
+
+    @classmethod
+    def _extract_param_path(cls, params: Any) -> str | None:
+        paths, p_issues = cls._extract_param_paths(params)
+        if p_issues or len(paths) != 1:
             return None
-        for key in ("Path", "path", "AbsolutePath", "file_path", "filepath", "target_file"):
-            val = params.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
-        return None
+        return paths[0]
 
     @classmethod
     def _audit_tool_and_hook_evidence(
@@ -764,12 +1497,29 @@ if __name__ == "__main__":
         hook_records: list[dict[str, Any]] = []
         hook_parse_errors = 0
         if hook_audit_present:
+            from .author_ledger import LedgerIntegrityError, _strict_json_line
+
             for line in audit_path.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
                     continue
                 try:
-                    hook_records.append(json.loads(line))
-                except json.JSONDecodeError:
+                    rec_obj = _strict_json_line(line)
+                    rp_val = rec_obj.get("resolved_path") if isinstance(rec_obj, dict) else None
+                    pathless_deny_ok = (
+                        isinstance(rec_obj, dict)
+                        and rec_obj.get("decision") == "deny"
+                        and rec_obj.get("raw_path") is None
+                        and rp_val is None
+                    )
+                    if (not isinstance(rec_obj, dict)
+                            or rec_obj.get("decision") not in ("allow", "deny")
+                            or type(rec_obj.get("external")) is not bool
+                            or not isinstance(rec_obj.get("tool_name"), str)
+                            or (not isinstance(rp_val, str) and not pathless_deny_ok)):
+                        hook_parse_errors += 1
+                        continue
+                    hook_records.append(rec_obj)
+                except (ValueError, LedgerIntegrityError, RecursionError):
                     hook_parse_errors += 1
 
         allowed_calls = [r for r in hook_records if r.get("decision") == "allow"]
@@ -778,14 +1528,14 @@ if __name__ == "__main__":
             os.path.realpath(workdir / "request.json"),
             os.path.realpath(workdir / "view.png"),
         }
-        allowed_tool_names = {"read_file", "view_file"}
+        allowed_tool_names = ALLOWED_AGY_TOOLS
 
         accessed_files: list[str] = []
         external_allowed: list[dict[str, Any]] = []
         for rec in allowed_calls:
             rp = rec.get("resolved_path")
             tname = str(rec.get("tool_name", "")).lower()
-            if tname in allowed_tool_names and rp in real_allowed:
+            if tname in allowed_tool_names and rp in real_allowed and rec["external"] is False:
                 accessed_files.append(Path(rp).name)
             else:
                 external_allowed.append(
@@ -802,25 +1552,47 @@ if __name__ == "__main__":
         remaining_hook_allows = [
             (str(r.get("tool_name", "")).lower(), r.get("resolved_path")) for r in allowed_calls
         ]
-        remaining_hook_denies = [str(r.get("tool_name", "")).lower() for r in denied_calls]
+        remaining_hook_denies = [
+            (str(r.get("tool_name", "")).lower(), r.get("resolved_path")) for r in denied_calls
+        ]
 
         for tc in stream_tool_calls:
             tname = str(tc.get("tool_name", "")).strip().lower()
-            raw_path = cls._extract_param_path(tc.get("parameters"))
+            raw_paths, p_issues = cls._extract_param_paths(tc.get("parameters"))
+            raw_path = raw_paths[0] if len(raw_paths) == 1 and not p_issues else None
             resolved = None
             if raw_path is not None:
                 cand = raw_path if os.path.isabs(raw_path) else os.path.join(str(workdir), raw_path)
                 resolved = os.path.realpath(cand)
-            is_allowed_target = tname in allowed_tool_names and resolved in real_allowed
+            is_allowed_target = (
+                tname in allowed_tool_names
+                and not p_issues
+                and len(raw_paths) == 1
+                and resolved in real_allowed
+            )
             has_error = bool(tc.get("error"))
             if not is_allowed_target and not has_error:
                 stream_unauthorized_succeeded.append(
                     {"source": "stream_tool_call", "tool_name": tname, "external": True}
                 )
             if has_error:
-                if tname in remaining_hook_denies:
-                    remaining_hook_denies.remove(tname)
-                elif not hook_audit_present:
+                deny_pair = (tname, resolved)
+                if resolved is not None and deny_pair in remaining_hook_denies:
+                    remaining_hook_denies.remove(deny_pair)
+                elif resolved is None:
+                    idx_deny = next(
+                        (
+                            k
+                            for k, (hn, hrp) in enumerate(remaining_hook_denies)
+                            if hn == tname and hrp in (None, "")
+                        ),
+                        None,
+                    )
+                    if idx_deny is not None:
+                        remaining_hook_denies.pop(idx_deny)
+                    else:
+                        stream_missing_hook.append({"tool_name": tname, "state": tc.get("state")})
+                else:
                     stream_missing_hook.append({"tool_name": tname, "state": tc.get("state")})
             else:
                 pair = (tname, resolved)
@@ -842,7 +1614,11 @@ if __name__ == "__main__":
                         stream_missing_hook.append({"tool_name": tname, "state": tc.get("state")})
 
         total_external = len(external_allowed) + len(stream_unauthorized_succeeded)
-        audit_missing_reasons: list[str] = []
+        audit_missing_reasons = list(parsed.get("issues", []))
+        if external_allowed:
+            audit_missing_reasons.append("invalid_hook_allow")
+        if remaining_hook_allows or remaining_hook_denies:
+            audit_missing_reasons.append("unmatched_hook_calls")
         if not has_init:
             audit_missing_reasons.append("missing_stream_init_event")
         if not has_result:
@@ -913,35 +1689,130 @@ if __name__ == "__main__":
         *,
         prompt_override: str | None = None,
     ) -> AuthorReply:
+        import fcntl
+
+        from .author_ledger import (
+            HISTORICAL_UNKNOWN_REQUESTS,
+            SEALED_HISTORY_RELS,
+            STOPPED_R11_LEDGER_REL,
+            STOPPED_R12_PROBE_LEDGER_REL,
+        )
+
         t_queue = time.monotonic()
+        if self.recovery_only and int(request.get("turn", 0)) == 0:
+            raw = rule_baseline_v5(request["instruction"])
+            png = frame_png_bytes(frame)
+            meta = self._base_meta(
+                request,
+                png,
+                raw_output=raw,
+                latency_s=time.monotonic() - t_queue,
+                extra={"recovery_opening": True},
+            )
+            meta["author_mode"] = "rule"
+            meta["provider"] = "rule"
+            meta["delivery_channel"] = "rule"
+            meta["model_id"] = "rule_baseline_v5"
+            meta["isolation"] = "per_episode_stateless"
+            return AuthorReply(raw_output=raw, code=raw, metadata=meta)
+        if self._sent_count >= self.max_attempts:
+            raise AuthorAttemptError(
+                f"agy attempt budget exhausted ({self._sent_count}/{self.max_attempts})"
+            )
+        if self.attempt_log_path is None:
+            return self._generate(request,frame,prompt_override,t_queue)
+        # Serialize the read/check/append cycle, including the terminal append.
+        path = self.attempt_log_path.resolve()
+        sealed_rels = (
+            *(item.ledger_relpath for item in HISTORICAL_UNKNOWN_REQUESTS),
+            *SEALED_HISTORY_RELS,
+        )
+        sealed: list[Path] = []
+        for rel in dict.fromkeys(sealed_rels):
+            sealed.append((REPO_ROOT / rel).resolve())
+            sealed.append(Path(rel).resolve())
+        sealed.extend(p.resolve() for p in self.extra_ledgers)
+        sealed_names = {Path(STOPPED_R11_LEDGER_REL).name, Path(STOPPED_R12_PROBE_LEDGER_REL).name}
+        if (path.name in sealed_names
+                or any(path == p or (path.exists() and p.exists() and path.samefile(p)) for p in sealed)):
+            raise AuthorAttemptError("sealed author ledger is read-only")
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with path.with_name(path.name+".guard").open("a") as lock:
+            fcntl.flock(lock.fileno(),fcntl.LOCK_EX)
+            return self._generate(request,frame,prompt_override,t_queue)
+
+    def _generate(self,request,frame,prompt_override,t_queue):
         queued_at = time.time()
         png = frame_png_bytes(frame)
         req_sha = sha256_bytes(canonical_request_bytes(request))
         view_sha = sha256_bytes(png)
         attempt_id = uuid.uuid4().hex
+        from .author_ledger import (
+            CrossLedgerDuplicateError,
+            LedgerIntegrityError,
+            check_cross_ledger_dedup,
+            validate_agy_receipt,
+        )
 
+        check_ledgers: list[Path] = list(self.extra_ledgers)
+        if self.attempt_log_path is not None and self.attempt_log_path.exists():
+            check_ledgers.append(self.attempt_log_path)
+        try:
+            check_cross_ledger_dedup(
+                req_sha,
+                view_sha,
+                attempt_id=attempt_id,
+                ledgers=tuple(check_ledgers),
+            )
+        except (CrossLedgerDuplicateError, LedgerIntegrityError) as exc:
+            raise AuthorAttemptError(f"retired request or view: {exc}") from exc
+
+        # Probes share the episode wire format. Keep seeds, filenames and
+        # experiment labels in the local registration, never in request.json or free text.
+        validate_public_request_payload(request, png, prompt_override=prompt_override, require_image=True)
+
+        if self.before_submission is not None:
+            self.before_submission()
+
+        self._sent_count += 1
         base_attempt: dict[str, Any] = {
             "attempt_id": attempt_id,
+            "attempt_number": self._sent_count,
+            "purpose": self.purpose,
             "turn": request.get("turn", 0),
             "author_mode": self.author_mode,
             "provider": self.provider,
             "delivery_channel": self.delivery_channel,
             "model_id": self.model_id,
             "effort": self.effort,
+            "cli_argv": [],
             "request_sha256": req_sha,
             "view_sha256": view_sha,
             "queued_at": queued_at,
         }
-        # Persist pre-submit attempt BEFORE acquiring serial lock or starting CLI
-        self._record_attempt({**base_attempt, "phase": "queued", "status": "queued"})
 
         with tempfile.TemporaryDirectory(prefix="vericap-agy-") as tmp:
             workdir = Path(tmp)
             atomic_json(workdir / "request.json", request)
             if png:
                 (workdir / "view.png").write_bytes(png)
+            # atomic_json applies redaction. Never send a packet that differs
+            # from the one whose identity was checked and charged.
+            written = json.loads((workdir / "request.json").read_bytes())
+            if (sha256_bytes(canonical_request_bytes(written)) != req_sha
+                    or sha256_bytes((workdir / "view.png").read_bytes()) != view_sha):
+                raise AuthorAttemptError("public agy packet changed before delivery")
             audit_path = self._install_isolation_gate(workdir)
             cmd = self.build_command(workdir, prompt_override=prompt_override)
+            # Store sanitized argv (replacing temp log path & prompt body) consistently across all phases
+            sanitized_argv = [
+                "<TMP_LOG>" if i > 0 and cmd[i - 1] == "--log-file"
+                else ("-p=<PROMPT>" if tok.startswith("-p=") else tok)
+                for i, tok in enumerate(cmd)
+            ]
+            base_attempt["cli_argv"] = sanitized_argv
+            # Persist pre-submit attempt BEFORE acquiring serial lock or starting CLI
+            self._record_attempt({**base_attempt, "phase": "queued", "status": "queued"})
             import fcntl
 
             t_start = time.monotonic()
@@ -966,6 +1837,8 @@ if __name__ == "__main__":
                         proc = subprocess.run(
                             cmd,
                             cwd=str(workdir),
+                            env=_sanitized_agy_env(),
+                            stdin=subprocess.DEVNULL,
                             capture_output=True,
                             text=True,
                             timeout=self.timeout_s + 15.0,
@@ -1013,6 +1886,42 @@ if __name__ == "__main__":
             finished_at = time.time()
             exec_s = round(time.monotonic() - t_start, 4)
             total_s = round(time.monotonic() - t_queue, 4)
+            stream_bytes = proc.stdout.encode("utf-8", errors="replace")
+            stream_sha = sha256_bytes(stream_bytes)
+            stream_name = None
+            if self.attempt_log_path is not None:
+                stream_file = self.attempt_log_path.parent / f"{attempt_id}.jsonl"
+                stream_file.parent.mkdir(parents=True, exist_ok=True)
+                with stream_file.open("wb") as sfh:
+                    sfh.write(stream_bytes)
+                    sfh.flush()
+                    os.fsync(sfh.fileno())
+                stream_name = stream_file.name
+            cli_log_path = workdir / ".agy_cli.log"
+            cli_log_info = self._parse_cli_log(cli_log_path)
+            cli_log_name = None
+            cli_log_sha = cli_log_info["sha256"]
+            if cli_log_path.is_file():
+                raw_log_text = cli_log_path.read_text(encoding="utf-8", errors="replace")
+                sanitized_log_lines = [
+                    sanitize_diagnostic(
+                        line,
+                        max_len=8000 if ("label=" in line or "selected model override" in line.lower()) else 1000,
+                    )
+                    for line in raw_log_text.splitlines()
+                ]
+                sanitized_log_bytes = (
+                    "\n".join(sanitized_log_lines) + ("\n" if sanitized_log_lines else "")
+                ).encode("utf-8")
+                cli_log_sha = sha256_bytes(sanitized_log_bytes)
+                if self.attempt_log_path is not None:
+                    persisted_log = self.attempt_log_path.parent / f"{attempt_id}.cli.log"
+                    persisted_log.parent.mkdir(parents=True, exist_ok=True)
+                    with persisted_log.open("wb") as lfh:
+                        lfh.write(sanitized_log_bytes)
+                        lfh.flush()
+                        os.fsync(lfh.fileno())
+                    cli_log_name = persisted_log.name
             parsed = self._parse_stream_json(proc.stdout)
             res = parsed["result"]
             audit_info = self._audit_tool_and_hook_evidence(workdir, cmd, parsed, audit_path)
@@ -1124,11 +2033,45 @@ if __name__ == "__main__":
                 self._record_attempt(term)
                 raise AuthorAttemptError(safe_err, attempt_record=term)
 
-            raw = str(res.get("response", "")).strip()
+            init = parsed["init"]
+            raw = res.get("response")
+            raw = raw.strip() if isinstance(raw,str) else ""
+            # Effort MUST come from real service/backend log evidence, NEVER CLI args!
+            stream_effort = init.get("effort", res.get("effort"))
+            log_efforts = cli_log_info["efforts"]
+            if len(log_efforts) > 1 or (
+                stream_effort is not None and log_efforts and stream_effort != log_efforts[0]
+            ):
+                reported_effort = None
+                audit_info["audit_evidence_complete"] = False
+            elif log_efforts:
+                reported_effort = log_efforts[0]
+            else:
+                reported_effort = stream_effort
+            reported_model = init.get("model")
+            res_status = str(res.get("status") or "").strip().lower()
+            required_files = {"request.json", "view.png"} if png else {"request.json"}
+            conflicts = _audit_record_has_conflict(init, res, stream_effort)
+            if conflicts:
+                audit_info["audit_missing_reasons"].extend(conflicts)
+            if (not raw or res_status not in ("", "ok", "success", "succeeded")
+                    or (self.model_id == AGY_MODEL and res_status != "success")
+                    or res.get("error") or conflicts
+                    or (self.model_id == AGY_MODEL and not required_files.issubset(audit_info["accessed_files"]))):
+                audit_info["audit_evidence_complete"] = False
             term = {
                 **base_attempt,
                 "phase": "finished",
                 "status": "succeeded",
+                "reported_model": reported_model,
+                "reported_effort": reported_effort,
+                "reported_model_labels": cli_log_info["labels"],
+                "cli_log_file": cli_log_name,
+                "cli_log_sha256": cli_log_sha,
+                "cli_log_excerpt": cli_log_info["excerpt"],
+                "stream_file": stream_name,
+                "stream_sha256": stream_sha,
+                "raw_output_sha256": sha256_bytes(raw.encode("utf-8")),
                 "started_at": started_at,
                 "finished_at": finished_at,
                 "lock_wait_s": lock_wait_s,
@@ -1148,6 +2091,24 @@ if __name__ == "__main__":
                 "zero_violation_certified": audit_info["zero_violation_certified"],
                 "sanitized_error": "",
             }
+            receipt_check = validate_agy_receipt(
+                term,
+                expected_attempt_id=attempt_id,
+                expected_request_sha256=req_sha,
+                expected_view_sha256=view_sha,
+                expected_model_id=self.model_id,
+                expected_effort=self.effort,
+            )
+            if not receipt_check["accepted"]:
+                term["status"] = "receipt_invalid"
+                term["delivery_uncertain"] = True
+                term["zero_violation_certified"] = False
+                term["receipt_errors"] = receipt_check["reasons"]
+                self._record_attempt(term)
+                raise AuthorAttemptError(
+                    f"agy receipt rejected: {','.join(receipt_check['reasons'])}",
+                    attempt_record=term,
+                )
             self._record_attempt(term)
 
             extra: dict[str, Any] = {
@@ -1174,7 +2135,14 @@ if __name__ == "__main__":
                 "usage_status": usage_status,
                 "usage_unknown": not has_usage,
                 "effort": self.effort,
-                "cli_model": parsed["init"].get("model"),
+                "cli_model": reported_model,
+                "reported_effort": reported_effort,
+                "reported_model_labels": cli_log_info["labels"],
+                "cli_log_file": cli_log_name,
+                "cli_log_sha256": cli_log_sha,
+                "stream_file": stream_name,
+                "stream_sha256": stream_sha,
+                "raw_output_sha256": sha256_bytes(raw.encode("utf-8")),
                 "conversation_id": res.get("conversation_id"),
                 "cli_status": res.get("status"),
                 "cli_duration_s": res.get("duration_seconds"),
@@ -1382,11 +2350,17 @@ def create_author_backend(spec: str | dict[str, Any]) -> AuthorBackend:
             api_key=opts.get("api_key"),
             timeout_s=float(opts.get("timeout_s", 120.0)),
         )
-    if kind in ("agy", "agy_cli", "v5-agy"):
+    if kind in ("agy", "agy_cli", "v5-agy", "v5-agy-recovery"):
         return AgyCLIBackend(
+            attempt_log_path=opts.get("attempt_log_path"),
+            extra_ledgers=tuple(opts.get("extra_ledgers", ())),
             model=opts.get("model") or opts.get("value"),
             effort=opts.get("effort"),
             timeout_s=float(opts.get("timeout_s", 120.0)),
+            before_submission=opts.get("before_submission"),
+            recovery_only=(kind == "v5-agy-recovery") or bool(opts.get("recovery_only", False)),
+            purpose=opts.get("purpose"),
+            max_attempts=opts.get("max_attempts"),
         )
     if kind in ("astra", "astra_http", "v5-astra"):
         return AstraOpenAICompatibleBackend(

@@ -33,7 +33,7 @@ from PIL import Image
 from vericap_robocasa_probe import OFFICIAL_ROBOCASA_TASKS, validate_non_official_dev_task
 from vericap_robocasa_sandbox import _camera_matrices, _capture_state, _restore_state, _write_json
 
-ROOT = Path("validation-artifacts/vericap-programs/stage5-e4")
+ROOT = Path(os.environ.get("VERICAP_EVIDENCE_ROOT", "validation-artifacts/vericap-programs")) / "stage5-e4"
 
 # Two distinct non-official starting configurations sharing the EXACT SAME compiled program!
 DEV_START_CONFIGS: dict[str, dict[str, Any]] = {
@@ -495,12 +495,20 @@ def _evaluate_trace(trace: list[dict[str, Any]], start_gt: dict[str, Any], count
 
 
 def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str, Any]:
+    from cap_harness.external.platform_replay import audit_lane
+
+    with audit_lane(out_dir) as enhanced:
+        return _run_manip_phase(out_dir, config_name=config_name, phase=phase, enhanced=enhanced)
+
+
+def _run_manip_phase(out_dir: Path, *, config_name: str, phase: str, enhanced: bool) -> dict[str, Any]:
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     from vericap_platform_design import assignment, check_xyz
 
     params = assignment(out_dir, config_name, phase == "replay")
     env, camera_names, cfg = create_dev_kitchen_manip_env(config_name=config_name, assignment=params)
+    audit = None
     try:
         np.random.seed(cfg["seed"])
         obs = env.reset()
@@ -508,9 +516,16 @@ def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str,
             actual = _extract_gt_state(env)
             for item in ("base", "block", "pad"):
                 check_xyz(actual[item + "_pos"][:2], params[item + "_init_xy"])
+        plan_file = out_dir.parent / "plan.json"
+        plan_snap = (
+            json.loads(plan_file.read_text(encoding="utf-8")).get("snapshot_sha256")
+            if plan_file.is_file()
+            else None
+        )
         meta: dict[str, Any] = {
             "stage": "5E-E4-manipulation",
             "phase": phase,
+            "snapshot_sha256": plan_snap,
             "env_name": "DevKitchenCounterManip",
             "is_official_eval_task": False,
             "config_name": config_name,
@@ -523,9 +538,15 @@ def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str,
             "cameras": list(camera_names),
         }
 
+        if enhanced:
+            from cap_harness.external.platform_replay import PlatformReplayAudit
+
+            audit = PlatformReplayAudit(out_dir, config_name, params, plan_snap, env, replay=phase == "replay")
         if phase == "native":
             initial_state = _capture_state(env)
             np.save(out_dir / "reset.npy", initial_state)
+            if audit is not None:
+                audit.initialize(initial_state)
             start_gt = _extract_gt_state(env)
             views_dir = out_dir / "views"
             views_dir.mkdir(exist_ok=True)
@@ -567,7 +588,7 @@ def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str,
                 }
 
             def _step_env(action: np.ndarray) -> None:
-                o, _r, _d, _i = env.step(action)
+                o, _r, _d, _i = env.step(action) if audit is None else audit.step(env.step, action)
                 latest_obs["obs"] = o
                 gt = _extract_gt_state(env)
                 trace.append({"step": len(trace) + 1, "action": action.tolist(), **gt})
@@ -582,18 +603,22 @@ def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str,
             )
             policy_ok = run_shared_kitchen_program(bot)
             _save_views("final", latest_obs["obs"])
+            verdict = _evaluate_trace(trace, start_gt, env.counter_top_z)
+            if audit is not None:
+                meta["strategy_end"] = trace[-1] if trace else start_gt
+                audit.settle(_step_env)
 
-            with (out_dir / "native.jsonl").open("w", encoding="utf-8") as fh:
+            with (out_dir / "native.jsonl").open("x" if enhanced else "w", encoding="utf-8") as fh:
                 for row in trace:
                     fh.write(json.dumps(row) + "\n")
             with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
                 for ev in bot.events:
                     fh.write(json.dumps(ev,default=lambda v:v.tolist()) + "\n")
 
-            verdict = _evaluate_trace(trace, start_gt, env.counter_top_z)
             meta.update(
                 {
                     "steps": len(trace),
+                    "pid": os.getpid(),
                     "policy_reported_ok": bool(policy_ok),
                     "start_gt": start_gt,
                     "end_gt": trace[-1] if trace else start_gt,
@@ -603,12 +628,17 @@ def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str,
                     "wall_s": round(time.monotonic() - t0, 3),
                 }
             )
+            if audit is not None:
+                audit.finish(meta)
             _write_json(out_dir / "native.json", meta)
             return meta
 
         # Independent fresh-process replay phase
-        initial = np.load(out_dir / "reset.npy")
-        _restore_state(env, initial)
+        initial = np.load(out_dir / "reset.npy", allow_pickle=False)
+        if audit is not None:
+            audit.initialize(initial)
+        else:
+            _restore_state(env, initial)
         reset_err = float(np.max(np.abs(_capture_state(env) - initial)))
         start_gt = _extract_gt_state(env)
         native_trace = [
@@ -620,8 +650,13 @@ def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str,
         max_block_err = 0.0
         max_base_err = 0.0
         max_eef_err = 0.0
+        strategy_drift = None
         for row in native_trace:
-            env.step(np.asarray(row["action"], dtype=float))
+            action = np.asarray(row["action"], dtype=float)
+            if audit is not None:
+                audit.step(env.step, action)
+            else:
+                env.step(action)
             gt = _extract_gt_state(env)
             replay_trace.append({"step": row["step"], "action": row["action"], **gt})
             max_block_err = max(
@@ -636,22 +671,31 @@ def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str,
                 max_eef_err,
                 float(np.linalg.norm(np.asarray(gt["eef_pos"]) - np.asarray(row["eef_pos"]))),
             )
+            if audit is not None and len(replay_trace) == audit.stop:
+                strategy_drift = (max_block_err, max_base_err, max_eef_err)
         with (out_dir/"replay.jsonl").open("x") as stream:
             for entry in replay_trace:
                 stream.write(json.dumps(entry)+"\n")
-        verdict = _evaluate_trace(replay_trace, start_gt, env.counter_top_z)
+        prior = replay_trace if audit is None else replay_trace[:audit.stop]
+        verdict = _evaluate_trace(prior, start_gt, env.counter_top_z)
         native_meta = json.loads((out_dir / "native.json").read_text(encoding="utf-8"))
+        replay_pid = os.getpid()
+        pid_isolated = replay_pid != native_meta.get("pid") if "pid" in native_meta else None
+        block_err, base_err, eef_err = strategy_drift or (max_block_err, max_base_err, max_eef_err)
         passed = bool(
             native_meta.get("passed")
             and verdict["passed"]
             and reset_err <= 1e-6
-            and max_block_err <= 1e-3
-            and max_base_err <= 1e-4
-            and max_eef_err <= 1e-3
+            and block_err <= 1e-3
+            and base_err <= 1e-4
+            and eef_err <= 1e-3
+            and pid_isolated is True
         )
         meta.update(
             {
                 "steps": len(replay_trace),
+                "pid": replay_pid,
+                "pid_isolated": pid_isolated,
                 "reset_max_error": reset_err,
                 "replay_max_block_error_m": max_block_err,
                 "replay_max_base_error_m": max_base_err,
@@ -661,9 +705,17 @@ def run_manip_phase(out_dir: Path, *, config_name: str, phase: str) -> dict[str,
                 "wall_s": round(time.monotonic() - t0, 3),
             }
         )
+        if audit is not None:
+            meta["strategy_end"] = prior[-1] if prior else start_gt
+            meta["legacy_drift_m"] = dict(block=block_err, base=base_err, eef=eef_err)
+            audit.finish(meta)
+            meta["passed"] = bool(meta["passed"] and max_block_err <= 1e-3
+                                  and max_base_err <= 1e-4 and max_eef_err <= 1e-3)
         _write_json(out_dir / "replay.json", meta)
         return meta
     finally:
+        if audit is not None:
+            audit.close()
         env.close()
 
 
@@ -685,9 +737,11 @@ def main(argv: list[str] | None = None) -> int:
         assert args.config is not None
         res = run_manip_phase(out_root / args.config, config_name=args.config, phase=args.phase)
         print(json.dumps(res, indent=2))
-        return 0 if args.phase == "native" or res["passed"] else 1
+        return 0 if args.phase == "native" or res["passed"] or res.get("platform_audit") else 1
 
     from vericap_program_pilot import snapshot
+
+    from cap_harness.vericap.programs.recovery_audit import compute_snapshot_digest
 
     out_root.mkdir(parents=True, exist_ok=False)
     snapshot(out_root)
@@ -696,6 +750,7 @@ def main(argv: list[str] | None = None) -> int:
         out_root / "plan.json",
         {
             "version": args.name,
+            "snapshot_sha256": compute_snapshot_digest(code),
             "stage": "5E-E4-manipulation",
             "env_name": "DevKitchenCounterManip",
             "is_official_eval_task": False,

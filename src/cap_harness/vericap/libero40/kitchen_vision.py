@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.ndimage import find_objects, label
+from scipy.ndimage import binary_dilation, find_objects, label
 
 
 class Unresolved(Exception):
@@ -93,47 +93,141 @@ class Shelf:
     depth: float
 
 
+def _origin(frame):
+    origin = getattr(frame, "camera_origin", None)
+    if origin is None:
+        return None
+    return np.asarray(origin, dtype=float).copy()
+
+
+def _same_camera_rays(frame, indices, xyz, depth, origin):
+    """For a fixed camera the same pixel has a fixed vector per metre of depth."""
+    if origin is None:
+        # Uncalibrated fixtures cannot establish a *changed* depth as foreground.
+        return np.array_equal(frame.depth[indices], depth)
+    current = getattr(frame, "camera_origin", None)
+    if (np.shape(current) != (3,) or not np.isfinite(current).all()
+            or not np.allclose(current, origin, atol=1e-6, rtol=0)):
+        return False
+    predicted = origin + (xyz - origin) * (frame.depth[indices] / depth)[:, None]
+    return bool(np.all(np.abs(frame.xyz[indices] - predicted) <= 1e-5))
+
+
 @dataclass(frozen=True)
 class BottleProfile:
     """Fixed-camera body and shoulder witnesses for an initially identified bottle."""
 
     shape: tuple[int, ...]
     samples: tuple
+    depth: tuple = ()
+    origin: np.ndarray | None = None
 
     @staticmethod
     def _green(rgb):
         red, green, blue = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-        return (green >= red) & (green >= blue) & (green < 36)
+        return (green > red) & (green > blue) & (green >= 1) & (green < 36)
 
     @classmethod
     def bind(cls, frame, cap):
         if not hasattr(frame, "rgb") or np.shape(cap) != (3,) or not np.isfinite(cap).all():
             return None
+        has_d = hasattr(frame, "depth") and frame.depth is not None and frame.depth.shape == frame.xyz.shape[:2]
+        if not has_d:
+            return None
+        origin = _origin(frame)
+        if origin is not None and (origin.shape != (3,) or not np.isfinite(origin).all()):
+            return None
         delta = frame.xyz - cap
         near = (np.linalg.norm(delta[:, :, :2], axis=2) < .026) & cls._green(frame.rgb)
-        samples = []
-        # Require both sides on two separated sections. No cap extrapolation
-        # from a token patch or the tabletop behind the container.
-        for low, high in ((-.135, -.095), (-.080, -.040)):
-            mask = near & (delta[:, :, 2] > low) & (delta[:, :, 2] < high)
-            for side in (-1, 1):
-                indices = np.nonzero(mask & (side * delta[:, :, 1] > .003))
-                xyz = frame.xyz[indices]
-                if len(xyz) < 28 or np.ptp(xyz[:, 2]) < .020:
-                    return None
-                samples.append((indices, xyz.copy()))
-        return cls(frame.xyz.shape, tuple(samples))
+        # Bind once, before motion. If the foot is occluded, slide both
+        # 40 mm bands up by half a band, still below the cap. Keep the
+        # same side, separation, sample count and vertical extent checks.
+        for offset in (0., .020):
+            samples = []
+            depths = []
+            for low, high in ((-.135, -.095), (-.080, -.040)):
+                mask = near & (delta[:, :, 2] > low + offset) & (delta[:, :, 2] < high + offset)
+                for side in (-1, 1):
+                    indices = np.nonzero(mask & (side * delta[:, :, 1] > .003))
+                    xyz = frame.xyz[indices]
+                    dep = frame.depth[indices]
+                    if (
+                        len(xyz) >= 28
+                        and np.ptp(xyz[:, 2]) >= .020
+                        and np.isfinite(xyz).all()
+                        and np.isfinite(dep).all()
+                        and np.all(dep > 0)
+                    ):
+                        samples.append((indices, xyz.copy()))
+                        depths.append(dep.copy())
+            if len(samples) == 4:
+                return cls(frame.xyz.shape, tuple(samples), tuple(depths), origin)
+        return None
 
     def displacement(self, frame):
         if frame.xyz.shape != self.shape or not hasattr(frame, "rgb"):
             return None
+        if not hasattr(frame, "depth") or frame.depth is None or frame.depth.shape != self.shape[:2]:
+            return None
+        if len(self.depth) != len(self.samples):
+            return None
         offsets = []
-        for indices, original in self.samples:
-            shift = frame.xyz[indices] - original
-            same = self._green(frame.rgb[indices]) & (np.linalg.norm(shift, axis=1) < .002)
-            if same.mean() < .60 or np.ptp(original[same, 2]) < .014:
+        total_vis = []
+        total_same = 0
+        for idx, (indices, original) in enumerate(self.samples):
+            now_d = frame.depth[indices]
+            dep0 = self.depth[idx]
+            if (
+                not np.isfinite(now_d).all()
+                or np.any(now_d <= 0)
+                or not np.isfinite(dep0).all()
+                or np.any(dep0 <= 0)
+                or not np.isfinite(frame.xyz[indices]).all()
+            ):
                 return None
-            offsets.append(np.median(shift[same], axis=0))
+            if not _same_camera_rays(frame, indices, original, dep0, self.origin):
+                return None
+            shift = frame.xyz[indices] - original
+            dist = np.linalg.norm(shift, axis=1)
+            # Reject desynced depth/xyz buffers or vacated depth holes.
+            if np.any(now_d > dep0 + 0.004):
+                return None
+            abs_dd = np.abs(now_d - dep0)
+            if np.any((abs_dd > 0.004) & (dist < 0.85 * abs_dd)):
+                return None
+            # Only strictly nearer, ray-consistent foreground pixels may be masked out.
+            # Any ambiguous nearer shift (0.004 < dep0 - now_d <= 0.025) vetoes immediately.
+            occluded = (now_d < dep0 - 0.025) & (dist >= 0.85 * abs_dd)
+            if np.any(occluded) and self.origin is None:
+                return None
+            if np.any((dep0 - now_d > 0.004) & ~occluded):
+                return None
+            visible = ~occluded
+            n_vis = int(np.count_nonzero(visible))
+            if n_vis == 0:
+                return None
+            if np.any(dist[visible] > 0.020):
+                return None
+            same = self._green(frame.rgb[indices]) & (dist < .002)
+            vis_same = same[visible]
+            total_vis.append(visible)
+            total_same += int(np.count_nonzero(same & visible))
+            if n_vis < 25 or float(visible.mean()) < 0.25:
+                # Heavily occluded sliver patch (e.g. shadow edge of passing wrist):
+                # skip only if every remaining visible pixel matches geometry and color.
+                if np.any(dist[visible] >= 0.002) or not np.all(vis_same):
+                    return None
+                continue
+            if float(vis_same.mean()) < .90:
+                return None
+            if np.ptp(original[same & visible, 2]) < .014:
+                continue
+            offsets.append(np.median(shift[same & visible], axis=0))
+        tot_v = sum(int(np.count_nonzero(v)) for v in total_vis)
+        tot_n = max(1, sum(len(v) for v in total_vis))
+        min_offsets = min(3, len(self.samples))
+        if len(offsets) < min_offsets or tot_v / tot_n < 0.75 or total_same / max(1, tot_v) < 0.95:
+            return None
         return np.mean(offsets, axis=0)
 
 
@@ -146,31 +240,55 @@ class CupProfile:
     depth: tuple
     radius: float
     rim: tuple = ()
+    _rim_depth: tuple = ()
+    origin: np.ndarray | None = None
 
     @classmethod
     def bind(cls, frame, cup):
-        if not hasattr(frame, "rgb") or not hasattr(cup, "radius"):
+        if (
+            not hasattr(frame, "rgb")
+            or not hasattr(cup, "radius")
+            or not hasattr(frame, "depth")
+            or frame.depth is None
+            or frame.depth.shape != frame.xyz.shape[:2]
+        ):
+            return None
+        origin = _origin(frame)
+        if origin is not None and (origin.shape != (3,) or not np.isfinite(origin).all()):
             return None
         delta = frame.xyz - np.r_[cup.xy, cup.z]
         distance = np.linalg.norm(delta[:, :, :2], axis=2)
         wall = (distance >= .45 * cup.radius) & (distance < 1.15 * cup.radius)
         samples = []
+        sample_depths = []
         for z_min, z_max in ((-.100, -.066), (-.060, -.026)):
             for sign in (-1, 1):
                 region = wall & (sign * delta[:, :, 1] > .10 * cup.radius)
                 ix = np.nonzero(region & (delta[:, :, 2] > z_min) & (delta[:, :, 2] < z_max))
                 if len(ix[0]) < 25:
                     return None
-                samples.append((ix, frame.xyz[ix].copy(), frame.rgb[ix].astype(float)))
+                dep = frame.depth[ix]
+                xyz = frame.xyz[ix]
+                if not np.isfinite(dep).all() or np.any(dep <= 0) or not np.isfinite(xyz).all():
+                    return None
+                samples.append((ix, xyz.copy(), frame.rgb[ix].astype(float)))
+                sample_depths.append(dep.copy())
         high = []
+        high_depths = []
         for sign in (-1, 1):
             region = wall & (sign * delta[:, :, 1] > .10 * cup.radius)
             ix = np.nonzero(region & (delta[:, :, 2] > -.025) & (delta[:, :, 2] <= .002))
             if len(ix[0]) >= 25:
-                high.append((ix, frame.xyz[ix].copy(), frame.rgb[ix].astype(float)))
-        return cls(frame.xyz.shape, tuple(samples),
-                   tuple(frame.depth[ix].copy() for ix, _, _ in samples), float(cup.radius),
-                   tuple(high) if len(high) == 2 else ())
+                dep = frame.depth[ix]
+                xyz = frame.xyz[ix]
+                if not np.isfinite(dep).all() or np.any(dep <= 0) or not np.isfinite(xyz).all():
+                    return None
+                high.append((ix, xyz.copy(), frame.rgb[ix].astype(float)))
+                high_depths.append(dep.copy())
+        rim_patches = tuple(high) if len(high) == 2 else ()
+        rim_depths = tuple(high_depths) if len(high_depths) == 2 else ()
+        return cls(frame.xyz.shape, tuple(samples), tuple(sample_depths), float(cup.radius),
+                   rim_patches, rim_depths, origin)
 
     def lift_occlusion(self, origin, pinch, rotation, travel, tool):
         """Worst patch fraction shadowed by the rising palm, for ranking only."""
@@ -191,15 +309,65 @@ class CupProfile:
             worst = max(worst, float(np.mean(lo <= hi)))
         return worst
 
+    def carry_occlusion_metrics(self, origin, points, rotation, tool, payload_half=(0.0, 0.0, 0.0)):
+        """Return (max, mean, blocked_fraction) patch occlusion along a polyline (ranking only)."""
+        pts = [np.asarray(p, dtype=float) for p in points]
+        if len(pts) < 2 or origin is None or not np.isfinite(origin).all():
+            return 0.0, 0.0, 0.0
+        hx = float(tool[0]) + float(payload_half[0])
+        hy = float(tool[1]) + float(payload_half[1])
+        hz_up = float(tool[2])
+        hz_dn = float(payload_half[2]) + 0.026
+        origin_a = np.asarray(origin, dtype=float)
+        patches = self.samples + self.rim
+        if not patches:
+            return 0.0, 0.0, 0.0
+        step_worsts: list[float] = []
+        for a, b in zip(pts[:-1], pts[1:]):
+            seg_len = float(np.linalg.norm(b - a))
+            steps = max(2, min(15, int(np.ceil(seg_len / 0.04)) + 1))
+            for t in np.linspace(0.0, 1.0, steps):
+                p = a + t * (b - a)
+                step_max = 0.0
+                for _, xyz, _ in patches:
+                    start = (xyz - p) @ rotation
+                    delta = (origin_a - xyz) @ rotation
+                    lo, hi = np.zeros(len(xyz)), np.ones(len(xyz))
+                    for k, (lo_b, hi_b) in enumerate(((-hx, hx), (-hy, hy), (-hz_up, hz_dn))):
+                        parallel = abs(delta[:, k]) < 1e-10
+                        hi[parallel & ((start[:, k] < lo_b) | (start[:, k] > hi_b))] = -1
+                        d = np.where(parallel, 1.0, delta[:, k])
+                        u, v = (lo_b - start[:, k]) / d, (hi_b - start[:, k]) / d
+                        lo = np.where(parallel, lo, np.maximum(lo, np.minimum(u, v)))
+                        hi = np.where(parallel, hi, np.minimum(hi, np.maximum(u, v)))
+                    step_max = max(step_max, float(np.mean(lo <= hi)))
+                step_worsts.append(step_max)
+        if not step_worsts:
+            return 0.0, 0.0, 0.0
+        arr = np.asarray(step_worsts, dtype=float)
+        return float(arr.max()), float(arr.mean()), float(np.mean(arr > 0.15))
+
+    def carry_occlusion(self, origin, points, rotation, tool, payload_half=(0.0, 0.0, 0.0)):
+        """Combined peak/mean/duration occlusion score along a polyline (ranking only)."""
+        worst, mean, frac = self.carry_occlusion_metrics(origin, points, rotation, tool, payload_half)
+        return float(0.5 * worst + 0.35 * mean + 0.15 * frac)
+
     def foreground(self, frame):
         """A hidden patch must be covered by nearer depth, not vacated or missing."""
         if (not hasattr(frame, "depth") or frame.depth is None
                 or frame.xyz.shape != self.shape or frame.depth.shape != self.shape[:2]):
             return False
         blocked = 0
-        for (ix, _, _), depth in zip(self.samples, self.depth, strict=True):
+        for (ix, xyz, _), depth in zip(self.samples, self.depth, strict=True):
             now = frame.depth[ix]
-            if not np.isfinite(now).all() or np.any(now <= 0) or not np.isfinite(depth).all():
+            if (
+                not np.isfinite(now).all()
+                or np.any(now <= 0)
+                or not np.isfinite(frame.xyz[ix]).all()
+                or not np.isfinite(depth).all()
+            ):
+                return False
+            if self.origin is not None and not _same_camera_rays(frame, ix, xyz, depth, self.origin):
                 return False
             if np.any(now > depth + .002):
                 return False
@@ -207,8 +375,32 @@ class CupProfile:
         return blocked >= 25
 
     def displacement(self, frame):
-        if frame.xyz.shape != self.shape or not hasattr(frame, "rgb"):
+        if (
+            frame.xyz.shape != self.shape
+            or not hasattr(frame, "rgb")
+            or not hasattr(frame, "depth")
+            or frame.depth is None
+            or frame.depth.shape != self.shape[:2]
+            or len(self.depth) != len(self.samples)
+        ):
             return None
+        for (ix, xyz, _), dep0 in zip(self.samples, self.depth, strict=True):
+            now_d = frame.depth[ix]
+            if (
+                not np.isfinite(now_d).all()
+                or np.any(now_d <= 0)
+                or not np.isfinite(dep0).all()
+                or np.any(dep0 <= 0)
+                or not np.isfinite(frame.xyz[ix]).all()
+                or np.any(now_d > dep0 + 0.004)
+            ):
+                return None
+            if not _same_camera_rays(frame, ix, xyz, dep0, self.origin):
+                return None
+            dist_xyz = np.linalg.norm(frame.xyz[ix] - xyz, axis=1)
+            abs_dd = np.abs(now_d - dep0)
+            if np.any((abs_dd > 0.004) & (dist_xyz < 0.85 * abs_dd)):
+                return None
         return self._match(frame, self.samples)
 
     def visible_upper_wall(self, frame):
@@ -216,17 +408,115 @@ class CupProfile:
         # missing lower wall. Never accept a hole or a vacated footprint.
         if not self.rim or not self.foreground(frame):
             return None
-        return self._match(frame, self.samples[2:] + self.rim)
+        all_patches = self.samples + self.rim
+        all_depths = self.depth + tuple(getattr(self, "_rim_depth", ()))
+        if len(all_depths) != len(all_patches):
+            return None
+        # Reject invalid stored depths, vacated holes, desynced depth/xyz,
+        # and ambiguous nearer shifts (0.004 < dep0 - now_d <= 0.025) on ALL patches.
+        for (ix, xyz, _), dep0 in zip(all_patches, all_depths, strict=True):
+            now_d = frame.depth[ix]
+            if (
+                not np.isfinite(dep0).all()
+                or np.any(dep0 <= 0)
+                or not np.isfinite(now_d).all()
+                or np.any(now_d <= 0)
+                or not np.isfinite(frame.xyz[ix]).all()
+                or np.any(now_d > dep0 + 0.004)
+            ):
+                return None
+            if not _same_camera_rays(frame, ix, xyz, dep0, self.origin):
+                return None
+            dist_xyz = np.linalg.norm(frame.xyz[ix] - xyz, axis=1)
+            abs_dd = np.abs(now_d - dep0)
+            if np.any((abs_dd > 0.004) & (dist_xyz < 0.85 * abs_dd)):
+                return None
+            occluded = (now_d < dep0 - 0.025) & (dist_xyz >= 0.85 * abs_dd)
+            if np.any(occluded) and self.origin is None:
+                return None
+            if np.any((dep0 - now_d > 0.004) & ~occluded):
+                return None
+        # Partial foreground occlusion (e.g. a carried object or forearm crossing
+        # part of the cup) must still leave zero vacated pixels, zero desync, zero
+        # ambiguous nearer shifts, ray-consistent foreground depth on every occluded
+        # pixel, >=90% exact (<2 mm, RGB<=35) match per offset witness, <=10 mm max
+        # visible shift, >=95% global exact match, >=55% total visible pixels, and
+        # >=4 of 6 patches spanning both sides, >=2 elevations, and >=1 rim patch.
+        offsets = []
+        matched_sides: set[int] = set()
+        matched_elev: set[int] = set()
+        rim_matched = 0
+        tot_n = 0
+        tot_vis = 0
+        tot_same = 0
+        for idx, ((ix, xyz, colour), dep0) in enumerate(zip(all_patches, all_depths, strict=True)):
+            now_d = frame.depth[ix]
+            shift = frame.xyz[ix] - xyz
+            dist_xyz = np.linalg.norm(shift, axis=1)
+            abs_dd = np.abs(now_d - dep0)
+            occluded = (now_d < dep0 - .025) & (dist_xyz >= 0.85 * abs_dd)
+            visible = ~occluded
+            n_vis = int(np.count_nonzero(visible))
+            tot_n += len(dep0)
+            tot_vis += n_vis
+            if n_vis == 0:
+                continue
+            if np.any(dist_xyz[visible] > 0.010):
+                return None
+            same = (dist_xyz < .002) & (
+                np.max(abs(frame.rgb[ix] - colour), axis=1) <= 35
+            )
+            vis_same = same[visible]
+            tot_same += int(np.count_nonzero(vis_same))
+            if n_vis < 25 or float(visible.mean()) < 0.25:
+                # Never use a sliver as an offset witness. A one-pixel foreground
+                # boundary can darken unchanged cup pixels. Count those as misses
+                # and require a ray-verified foreground neighbour in the same
+                # patch, including diagonal edges of a partially covered pixel.
+                if np.any(dist_xyz[visible] >= .002):
+                    return None
+                if not np.all(vis_same):
+                    bad = visible & ~same
+                    if np.count_nonzero(vis_same) < 25 or np.any(dist_xyz[bad] > 1e-5):
+                        return None
+                    rgb = frame.rgb[ix][bad]
+                    if not np.all((rgb >= .5 * colour[bad]) & (rgb <= .8 * colour[bad] + 8)):
+                        return None
+                    edge = np.zeros(frame.depth.shape, dtype=bool)
+                    edge[ix] = occluded
+                    adjacent = binary_dilation(edge, structure=np.ones((3, 3), bool))
+                    if not np.all(adjacent[ix][bad]):
+                        return None
+                continue
+            if float(vis_same.mean()) < .90:
+                return None
+            if np.ptp(xyz[same & visible, 2]) < .012:
+                continue
+            offsets.append(np.median(shift[same & visible], axis=0))
+            matched_sides.add(idx % 2)
+            matched_elev.add(idx // 2)
+            if idx >= len(self.samples):
+                rim_matched += 1
+        if (
+            rim_matched < 1
+            or len(offsets) < 4
+            or len(matched_sides) < 2
+            or len(matched_elev) < 2
+            or tot_vis / max(1, tot_n) < 0.55
+            or tot_same / max(1, tot_vis) < 0.95
+        ):
+            return None
+        return np.median(offsets, axis=0)
 
     @staticmethod
-    def _match(frame, patches):
+    def _match(frame, patches, *, min_frac: float = 0.60):
         offsets = []
         for ix, xyz, colour in patches:
             shift = frame.xyz[ix] - xyz
             same = (np.linalg.norm(shift, axis=1) < .002) & (
                 np.max(abs(frame.rgb[ix] - colour), axis=1) <= 35
             )
-            if same.mean() < .60 or np.ptp(xyz[same, 2]) < .012:
+            if same.mean() < min_frac or np.ptp(xyz[same, 2]) < .012:
                 return None
             offsets.append(np.median(shift[same], axis=0))
         return np.mean(offsets, axis=0)
@@ -245,6 +535,12 @@ class Scene:
         self.h = self.z - self.table
 
     def plates(self):
+        return self._plates(rim_only=False)
+
+    def plate_rims(self):
+        return self._plates(rim_only=True)
+
+    def _plates(self, *, rim_only):
         ring = (
             self.room
             & (self.h > 0.006)
@@ -263,6 +559,12 @@ class Scene:
             if not 0.049 <= radius <= 0.074 or any(
                 np.linalg.norm(center - r.xy) < 0.03 for r in result
             ):
+                continue
+            if rim_only:
+                offsets = pts[:, :2] - center
+                bins = np.floor(np.arctan2(offsets[:, 1], offsets[:, 0]) * 4 / np.pi).astype(int) % 8
+                if len(np.unique(bins)) >= 6 and np.ptp(np.quantile(pts[:, 2], [.1, .9])) < .012:
+                    result.append(Circle(center, float(np.median(pts[:, 2])), radius))
                 continue
             inside = (self.x - center[0]) ** 2 + (self.y - center[1]) ** 2 < 0.025**2
             floor = self.z[inside & (self.h > 0.002) & (self.h < 0.045)]

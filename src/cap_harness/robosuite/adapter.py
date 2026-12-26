@@ -215,6 +215,7 @@ class RobosuiteAdapter:
             "horizon": self.horizon,
             "ignore_done": False,
             "reward_shaping": True,
+            **metadata.environment_options(),
         }
         if metadata.env_configuration is not None:
             kwargs["env_configuration"] = metadata.env_configuration

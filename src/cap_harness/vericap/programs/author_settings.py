@@ -1,9 +1,10 @@
 """Public model settings shared by registration and fresh author processes."""
 
 ASTRA_MODEL = "gpt-6.3-astra"
-AGY_MODEL = "gemini-4-neon"
-DEVELOPMENT_EFFORT = "medium"
+AGY_MODEL = "gemini-helium"
+AGY_DEVELOPMENT_EFFORT = "high"
 FORMAL_EFFORT = "high"
+DEVELOPMENT_EFFORT = FORMAL_EFFORT
 
 
 def author_settings(planner: str, *, qualification: bool = False) -> dict[str, str]:
@@ -15,6 +16,6 @@ def author_settings(planner: str, *, qualification: bool = False) -> dict[str, s
         return {"model": ASTRA_MODEL, "reasoning_effort": FORMAL_EFFORT}
     if kind in {"v5-astra","v5-codex","v5-codex-recovery"}:
         return {"model": ASTRA_MODEL, "reasoning_effort": DEVELOPMENT_EFFORT}
-    if kind == "v5-agy":
-        return {"model": AGY_MODEL, "effort": DEVELOPMENT_EFFORT}
+    if kind in {"v5-agy", "v5-agy-recovery"}:
+        return {"model": AGY_MODEL, "effort": AGY_DEVELOPMENT_EFFORT}
     return {}

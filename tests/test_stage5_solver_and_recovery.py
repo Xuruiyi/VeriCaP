@@ -357,6 +357,14 @@ def test_dependency_invalidation_and_completed_goal_preservation_in_recovery(mon
     assert not solve_v5(bot, instr, author_recover, allow_model_recovery=False)
     assert len(call_log) == 1
 
+    # A budget-limited episode ends without inventing a failed service request.
+    call_log.clear()
+    events.clear()
+    author_recover.max_attempts = 1
+    assert not solve_v5(bot, instr, author_recover, allow_model_recovery=True)
+    assert len(call_log) == 1 and not any(n == "author_error" for n, _ in events)
+    author_recover.recovery_only = True
+
     # With recovery enabled -> preserves turn_on(stove), updates observe frame, completes Goal 1!
     call_log.clear()
     events.clear()

@@ -73,43 +73,75 @@ def wrist_rim(wrist, dish):
     return len(points) >= 80 and np.ptp(points[:, :2], axis=0).max() > 1.5 * dish.radius
 
 
-def unload_push(bot, target):
-    """Stop advancing. Only lift an open hand vertically over the observed dish."""
-    if (bot.grip != 1. or not .90 <= bot.width <= 1. or bot.limit - bot.steps < 299
-            or not np.isfinite(bot.p).all() or not np.isfinite(bot.R).all()
-            or bot.R[2, 2] > -.9 or not bot.p[2] < .05):
-        raise Unresolved("push unload unavailable")
-    bot.hold(1)
-    dishes = Scene(bot.observe()).plates()
-    if len(dishes) != 1 or np.linalg.norm(dishes[0].xy - bot.p[:2]) >= dishes[0].radius:
-        raise Unresolved("push contact not localized")
-    dish = dishes[0]
-    confirmed = wrist_rim(Scene(bot.observe("robot0_eye_in_hand")), dish)
-    bot.event("push_unload", wrist_confirmed=confirmed, center=dish.xy, residual=target - bot.p)
-    lift, rotation = above(bot.p, .164), bot.R.copy()
-    if (not confirmed or not .90 <= bot.width <= 1. or not route(bot, [(lift, rotation)])):
-        raise Unresolved("push withdrawal unavailable")
-    goto(bot, lift, rotation, .004)
-    bot.hold()
-    center = plate_center(bot)
-    bot.event("push_reobserved", center=center, observed_at=bot.steps)
-    if np.linalg.norm(center - dish.xy) > .02:
-        raise Unresolved("dish moved during withdrawal")
+def unload_push(bot, target, *, state_machine=None):
+    """Stop advancing. Only lift an open hand vertically over the observed dish.
+
+    Delegates to the reusable contact_state.safe_contact_unload helper so dish
+    pushing and drawer rail pushing share identical unload/re-observe barriers.
+    """
+    from .contact_state import ContactPhase, ContactStateMachine, safe_contact_unload
+
+    sm = state_machine or ContactStateMachine(phase=ContactPhase.CONTACT_ADVANCING, target_role="plate")
+
+    def _localize(b):
+        dishes = Scene(b.observe()).plates()
+        if len(dishes) != 1 or np.linalg.norm(dishes[0].xy - b.p[:2]) >= dishes[0].radius:
+            return None
+        return dishes[0]
+
+    def _confirm(b, dish):
+        confirmed = wrist_rim(Scene(b.observe("robot0_eye_in_hand")), dish)
+        return {"confirmed": confirmed, "camera": "robot0_eye_in_hand", "center": dish.xy.tolist()}
+
+    def _post(b, dish):
+        center = plate_center(b)
+        b.event("push_reobserved", center=center, observed_at=b.steps)
+        return (bool(np.linalg.norm(center - dish.xy) <= 0.02), {"center": center.tolist()})
+
+    return safe_contact_unload(
+        bot,
+        target=target,
+        localize_fn=_localize,
+        confirm_view_fn=_confirm,
+        post_check_fn=_post,
+        retreat_pose=above(bot.p, 0.164),
+        retreat_rotation=bot.R.copy(),
+        min_budget_ticks=299,
+        require_open_jaw=True,
+        require_downward_wrist=True,
+        max_contact_z=0.05,
+        state_machine=sm,
+        event_name="push_unload",
+        role="plate",
+        goto_fn=goto,
+        route_fn=route,
+    )
 
 
-def _push_segment(bot, point, rotation, tolerance):
+def _push_segment(bot, point, rotation, tolerance, *, state_machine=None):
+    from .contact_state import ContactPhase
+
     start = bot.steps
+    if state_machine is not None and not state_machine.can_regrasp() and state_machine.phase is not ContactPhase.CONTACT_ADVANCING:
+        raise Unresolved("unresolved contact before push")
+    if state_machine is not None and state_machine.phase in (
+        ContactPhase.EMPTY_HAND,
+        ContactPhase.CONFIRMED_RELEASED,
+    ):
+        state_machine.transition(ContactPhase.CONTACT_ADVANCING, step=start, target_role="plate", reason="push_segment")
     try:
         goto(bot, point, rotation, .0035, tol=tolerance, contact=.012)
     except Unresolved:
         if bot.steps == start:
             raise
-        unload_push(bot, point)
+        if state_machine is not None:
+            state_machine.transition(ContactPhase.STALLED_OR_BLOCKED, step=bot.steps, reason="push_stalled")
+        unload_push(bot, point, state_machine=state_machine)
         return False
     return True
 
 
-def push_along_corridor(bot, scene):
+def push_along_corridor(bot, scene, *, state_machine=None):
     plates = scene.plates()
     if len(plates) != 1:
         raise Unresolved("plate")
@@ -134,7 +166,7 @@ def push_along_corridor(bot, scene):
     goto(bot, above(p, 0.149), R)
     for i, point in enumerate(way):
         early = len(way) == 4 and i == 1
-        if not _push_segment(bot, point, R, .012 if early else .002):
+        if not _push_segment(bot, point, R, .012 if early else .002, state_machine=state_machine):
             if i != len(way) - 1:
                 raise Unresolved("interrupted before final push")
             residual = plate_center(bot) - goal - np.array([.023, -.019])
@@ -163,7 +195,7 @@ def push_along_corridor(bot, scene):
     target = way[-1] - [0.0, 0.016, 0.0]
     bot.event("plate_recenter", start=where, target=target)
     reposition(bot, R, center, p[2])
-    if not _push_segment(bot, target, R, .002):
+    if not _push_segment(bot, target, R, .002, state_machine=state_machine):
         if np.linalg.norm(plate_center(bot) - goal - [.023, -.019]) > .023:
             raise Unresolved("interrupted correction missed target")
         return goal

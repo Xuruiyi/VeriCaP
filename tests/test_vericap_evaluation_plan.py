@@ -181,7 +181,7 @@ def test_model_profile_survives_policy_handoff(monkeypatch):
     for qualification in (False, True):
         settings = author_settings("v5-astra", qualification=qualification)
         policy.main(SimpleNamespace(send=replies.append), "v5-astra", "Open", "2200", json.dumps(settings))
-    assert calls == [("gpt-6.3-astra", "medium"), ("gpt-6.3-astra", "high")]
+    assert calls == [("gpt-6.3-astra", "high")] * 2
     assert replies == [("end", "ok", None)] * 2
 
 
@@ -200,7 +200,7 @@ def test_resume_rejects_effort_change(tmp_path):
     for effort in ("medium", "high"):
         meta = {"model_id": "gpt-6.3-astra", "reasoning_effort": effort}
         (tmp_path / "events.jsonl").write_text(json.dumps(dict(event="proposal", author_meta=meta)) + "\n")
-        if effort == "medium":
+        if effort == "high":
             assert verify_slot_identity(tmp_path, row, plan=plan)["verified"]
         else:
             with pytest.raises(RegistrationMismatchError, match="proposal model or effort"):

@@ -41,7 +41,10 @@ class SpatialRef:
         cleaned = text.strip().lower()
         match = re.fullmatch(r"([a-z_]+)\(([^()]+)\)", cleaned)
         if not match:
-            raise InvalidProgram(f"invalid spatial reference syntax: {text!r}")
+            raise InvalidProgram(
+                f"invalid spatial reference syntax: {text!r} "
+                "(use 'pred(anchor)' e.g. 'from(table_center)', 'on(stove)', 'in(top_drawer)')"
+            )
         pred = _normalize_spatial_predicate(match.group(1))
         anchors = tuple(_normalize_role(part.strip()) for part in match.group(2).split(","))
         if pred == "between":
@@ -192,6 +195,133 @@ class Directive:
         }
 
 
+def classify_failure_kind(category: str) -> str:
+    """Map internal error categories to the canonical four-way WP-B1 failure taxonomy."""
+    cat = (category or "none").strip().lower()
+    if cat == "none":
+        return "none"
+    if cat in (
+        "invalid_program",
+        "understanding_error",
+        "semantic_conflict",
+        "contradiction",
+        "invalid_recovery",
+        "explicit_refusal",
+    ):
+        return "semantic_mismatch"
+    if cat in ("capability_missing", "missing_capability", "missing_skill", "unsupported_action"):
+        return "capability_missing"
+    if cat in (
+        "insufficient_evidence",
+        "sensor_unavailable",
+        "unresolvable_binding",
+        "ambiguous_referent",
+    ):
+        return "insufficient_observation"
+    if cat in ("geometric_conflict", "motion_stalled", "budget_exhausted", "search_exhausted"):
+        return "geometric_infeasible"
+    if cat in ("protection_violated", "verification_failed"):
+        return cat
+    return "semantic_mismatch"
+
+
+def _required_measurements_for_goal(goal: GoalSpec) -> list[str]:
+    reqs = [f"{goal.subject.role}:pose"]
+    if goal.subject.spatial_ref is not None:
+        reqs.extend(f"{a}:anchor_pose" for a in goal.subject.spatial_ref.anchors)
+    if goal.target is not None:
+        reqs.append(f"{goal.target.role}:surface_or_entry")
+    if goal.verb == "place":
+        reqs.extend(["gripper:release_aperture", f"{goal.subject.role}:post_release_support"])
+    elif goal.verb in ("open", "close"):
+        reqs.append(f"{goal.subject.role}:rail_or_hinge_displacement")
+    elif goal.verb == "push":
+        reqs.extend([f"{goal.subject.role}:post_push_center", "gripper:unloaded_retreat"])
+    elif goal.verb == "turn_on":
+        reqs.append(f"{goal.subject.role}:dial_yaw_and_indicator")
+    elif goal.verb == "handover":
+        reqs.extend(["receiver:load_coupling", "giver:release_clearance"])
+    return reqs
+
+
+MEASUREMENT_CONSUMERS: dict[str, dict[str, str]] = {
+    "pose": {
+        "status": "verified",
+        "consumer": "solver_v5.measure / SceneState.measure / calibration.locate_block_geometry",
+    },
+    "anchor_pose": {
+        "status": "verified",
+        "consumer": "solver_v5._resolve_flat_receiver / bowls_vision / kitchen_vision",
+    },
+    "surface_or_entry": {
+        "status": "verified",
+        "consumer": "carried_planner / geometry.pack_general / insertion.fit_cavity / calibration.measure_guide",
+    },
+    "release_aperture": {
+        "status": "verified",
+        "consumer": "solver_v5.verify_goal / contact_state.ContactStateMachine / calibration.execute_shared_block_transfer",
+    },
+    "post_release_support": {
+        "status": "verified",
+        "consumer": "solver_v5.verify_goal / validation.evaluators.development.review_development",
+    },
+    "rail_or_hinge_displacement": {
+        "status": "verified",
+        "consumer": "bowls._open_drawer / bowls._close_drawer / kitchen_oven.door_angle / development.py fixture-roles-1",
+    },
+    "post_push_center": {
+        "status": "verified",
+        "consumer": "kitchen_slide.plate_center / solver_v5._execute_corridor_push",
+    },
+    "unloaded_retreat": {
+        "status": "verified",
+        "consumer": "contact_state.safe_contact_unload / kitchen_slide.unload_push",
+    },
+    "dial_yaw_and_indicator": {
+        "status": "partial",
+        "consumer": "solver_v5._execute_rotary_dial_activate (public indicator/motion check; direct dial angle encoder absent)",
+    },
+    "load_coupling": {
+        "status": "verified",
+        "consumer": "calibration.execute_shared_dual_arm_handover (micro-probe bar co-motion + primary reaction)",
+    },
+    "release_clearance": {
+        "status": "verified",
+        "consumer": "calibration.execute_shared_dual_arm_handover (giver retreat + aperture + independent replay)",
+    },
+    "baseline_and_continuous_check": {
+        "status": "verified",
+        "consumer": "SceneState.set_baseline / motion.py protected check / development.py continuous window",
+    },
+}
+
+
+def audit_obligation_measurement_consumers(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Audit whether every required_measurement emitted by compile_records has a consumer."""
+    seen: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    partial: list[str] = []
+    for rec in records:
+        for req in rec.get("required_measurements", ()):
+            suffix = str(req).split(":", 1)[1] if ":" in str(req) else str(req)
+            info = MEASUREMENT_CONSUMERS.get(suffix)
+            if info is None:
+                missing.append(str(req))
+                seen[str(req)] = {"status": "missing", "consumer": None}
+            else:
+                if info["status"] == "partial":
+                    partial.append(str(req))
+                seen[str(req)] = dict(info)
+    return {
+        "total_unique": len(seen),
+        "verified": sum(1 for v in seen.values() if v["status"] == "verified"),
+        "partial": sorted(set(partial)),
+        "missing": sorted(set(missing)),
+        "all_mapped": not missing,
+        "details": seen,
+    }
+
+
 @dataclass(frozen=True)
 class TaskObligation:
     """Independent semantic obligations extracted strictly from public language."""
@@ -207,6 +337,48 @@ class TaskObligation:
     unexplained_tokens: tuple[str, ...] = ()
     clause_spans: tuple[dict[str, Any], ...] = ()
     conditions: tuple[TaskCondition, ...] = ()
+
+    def compile_records(self) -> list[dict[str, Any]]:
+        """Compile normalized obligations with provenance, lifecycle, and required measurements."""
+        records: list[dict[str, Any]] = []
+        for idx, goal in enumerate(self.goals):
+            prereqs = [b for b, a in self.causal_edges if a == goal.key]
+            records.append(
+                {
+                    "id": f"ob_{idx}",
+                    "kind": "conditional_action" if goal.condition else "action",
+                    "key": goal.key,
+                    "verb": goal.verb,
+                    "subject": goal.subject.label,
+                    "target": goal.target.label if goal.target else None,
+                    "relation": goal.relation,
+                    "lifetime": goal.lifetime,
+                    "count": 1,
+                    "evidence_span": goal.evidence_span,
+                    "condition": goal.condition.to_dict() if goal.condition else None,
+                    "required_measurements": _required_measurements_for_goal(goal),
+                    "causal_prereqs": prereqs,
+                }
+            )
+        for p_idx, item in enumerate(self.protect):
+            records.append(
+                {
+                    "id": f"prot_{p_idx}",
+                    "kind": "protect",
+                    "key": item,
+                    "verb": "preserve",
+                    "subject": item.removeprefix("preserve:") if item.startswith("preserve:") else item,
+                    "target": None,
+                    "relation": "unchanged",
+                    "lifetime": "maintain",
+                    "count": 1,
+                    "evidence_span": "",
+                    "condition": None,
+                    "required_measurements": [f"{item}:baseline_and_continuous_check"],
+                    "causal_prereqs": [],
+                }
+            )
+        return records
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -297,6 +469,10 @@ class ProgramVerification:
         return self.permission_ok and self.coverage_ok and self.skill_status == "supported"
 
     @property
+    def failure_kind(self) -> str:
+        return classify_failure_kind(self.error_category)
+
+    @property
     def goal_understood(self) -> bool:
         return self.permission_ok and self.coverage_ok and self.plan is not None
 
@@ -321,6 +497,8 @@ class ProgramVerification:
             "coverage_ok": self.coverage_ok,
             "skill_status": self.skill_status,
             "error_category": self.error_category,
+            "failure_kind": self.failure_kind,
+            "obligations": self.obligation.compile_records() if self.obligation else [],
             "ok_to_execute": self.ok_to_execute,
             "goal_understood": self.goal_understood,
             "permission_errors": list(self.permission_errors),
@@ -410,6 +588,7 @@ ROLE_ALIASES: dict[str, tuple[str, ...]] = {
         "rear compartment",
         "back bay",
     ),
+    "caddy": ("desk caddy", "caddy"),
     "stove_front": (
         "front of the stove",
         "stove front",
@@ -647,6 +826,7 @@ FIXTURE_ROLES = frozenset(
         "bottom_drawer",
         "cabinet_top",
         "back_compartment",
+        "caddy",
         "stove_front",
         "wine_rack",
         "microwave",
@@ -1895,7 +2075,7 @@ def extract_obligations(instruction: str) -> TaskObligation:
                     instruction, (), status="ambiguous", reason=f"unresolved protection target: {clause!r}"
                 )
             for ent in p_entities:
-                protected_roles.add(ent.role)
+                protected_roles.add(ent.label if ent.role == "moka_pot" else ent.role)
                 tag = f"preserve:{ent.label}"
                 if tag not in protect_items:
                     protect_items.append(tag)
@@ -2231,7 +2411,9 @@ def extract_obligations(instruction: str) -> TaskObligation:
 
     # Reject contradiction when an explicit protection target is also moved/manipulated as a goal
     for g in goals:
-        if g.subject.role in protected_roles and g.verb in ("place", "pick", "push", "handover"):
+        if (g.subject.role in protected_roles or g.subject.label in protected_roles) and g.verb in (
+            "place", "pick", "push", "handover"
+        ):
             return TaskObligation(
                 instruction,
                 (),
@@ -2284,12 +2466,13 @@ Use straight ASCII double quotes around every literal role, relation, and side.
 Only a name assigned by select may appear as an unquoted entity argument.
 No imports, loops, lambdas, attributes, subscripts, or arbitrary expressions.
 Goal calls (optional evidence="<exact instruction span>" and qualifier="..."):
-- place(item, target) or place(item, target, relation="on"|"in"|"right_of"|"left_of", source="...")
+- place(item, target) or place(item, target, relation="on"|"in"|"right_of"|"left_of", source="pred(anchor)")
+  (source example: source="from(table_center)", not bare "table_center"; omit source= when item came from select())
 - Equivalents: put_on(item, target), put_in(item, target), place_right_of(item, target), place_left_of(item, target)
 - Spatial / qualifier binding:
   b = select("bowl", "between", "plate", "ramekin"); place(b, "plate")
   b = select("bowl", "leftmost"); place(b, "plate")
-  (spatial predicates: next_to, between, on, in, from; qualifiers: leftmost, rightmost, color/size adjectives)
+  (spatial predicates: next_to, between, on, in, from; qualifiers: left, right, leftmost, rightmost, color/size adjectives)
 - Articulation & contact: open_drawer(target), close_drawer(target), close_door(target),
   turn_on("stove"), turn_off("stove"), push("plate", "stove_front")
 Optional planning/geometry/protection directives (base frame only):
@@ -2306,7 +2489,7 @@ Roles:
   cream_cheese, butter, chocolate_pudding, orange_juice, ketchup, bbq_sauce,
   milk, salad_dressing, wine_bottle, bowl, book, plate
 - Receivers/Landmarks: basket, plate, left_plate, right_plate, cabinet_top,
-  top_drawer, middle_drawer, bottom_drawer, back_compartment, microwave, stove,
+  top_drawer, middle_drawer, bottom_drawer, caddy, back_compartment, microwave, stove,
   stove_front, wine_rack, ramekin, cookies_box, table_center
 Never drop qualifiers, unfamiliar colors, trailing actions, or replace receivers.
 For two identical objects use two calls or role#1 / role#2.
@@ -2756,14 +2939,17 @@ def _parse_goal_call(
         subj = _eval_entity_arg(args[0], env)
         dst = _eval_entity_arg(args[1], env)
         if "source" in kwargs:
+            parsed_source = SpatialRef.parse(_eval_str_arg(kwargs["source"]))
             if subj.spatial_ref is not None:
-                raise InvalidProgram("duplicate spatial source specification")
-            subj = EntityRef(
-                subj.role,
-                instance_slot=subj.instance_slot,
-                spatial_ref=SpatialRef.parse(_eval_str_arg(kwargs["source"])),
-                qualifiers=subj.qualifiers,
-            )
+                if subj.spatial_ref != parsed_source:
+                    raise InvalidProgram("conflicting spatial source specification")
+            else:
+                subj = EntityRef(
+                    subj.role,
+                    instance_slot=subj.instance_slot,
+                    spatial_ref=parsed_source,
+                    qualifiers=subj.qualifiers,
+                )
         if "qualifier" in kwargs:
             subj = _attach_qualifier(subj, _eval_str_arg(kwargs["qualifier"]))
         if fname == "put_on":
@@ -3069,6 +3255,29 @@ def _canonicalize_goal_against_obligation(
     return not rel_errors and not ref_errors, rel_errors, ref_errors
 
 
+def other_pot_label(goals: tuple[GoalSpec, ...]) -> str | None:
+    """One selected member of a visible pair leaves the other protected."""
+    pots = [g for g in goals if g.subject.role == "moka_pot"]
+    if len(pots) != 1:
+        return None
+    goal = pots[0]
+    if (goal.verb != "place" or goal.relation != "on" or goal.target != EntityRef("stove")
+            or goal.subject.spatial_ref or goal.subject.instance_slot is not None):
+        return None
+    if goal.subject.qualifiers in (("left",), ("leftmost",)):
+        return "moka_pot[right]"
+    if goal.subject.qualifiers in (("right",), ("rightmost",)):
+        return "moka_pot[left]"
+    return None
+
+
+def ordered_pots(goals, ordered):
+    """Two distinct opening identities, explicitly ordered on the same support."""
+    return (ordered and len(goals) == 2
+            and {g.subject.label for g in goals} == {"moka_pot[left]", "moka_pot[right]"}
+            and all(g.condition is None and other_pot_label((g,)) is not None for g in goals))
+
+
 def _build_plan_from_parsed(
     instruction: str,
     obligation: TaskObligation,
@@ -3086,6 +3295,12 @@ def _build_plan_from_parsed(
     rescan_ticks: int | None = None
     observe_cameras: list[str] = []
     protect_items: list[str] = list(obligation.protect)
+    other = other_pot_label(obligation.goals)
+    if other and f"preserve:{other}" not in protect_items:
+        protect_items.append(f"preserve:{other}")
+    if any(g.target == EntityRef("caddy") and g.relation == "right_of" for g in obligation.goals):
+        if "preserve:caddy" not in protect_items:
+            protect_items.append("preserve:caddy")
 
     for d in directives:
         if d.condition is not None:
@@ -3254,7 +3469,7 @@ def _audit_model_plan_against_text(
             body = re.sub(r"\b(?:still|untouched|in\s+place|stationary|upright)\b", "", body).strip()
             p_ents = _extract_subject_entities(body, last_movables) or _extract_fixture_targets(body, last_fixtures, [])
             for pe in p_ents:
-                protected_roles.add(pe.role)
+                protected_roles.add(pe.label if pe.role == "moka_pot" else pe.role)
                 tag = f"preserve:{pe.label}"
                 if tag not in protect_items:
                     protect_items.append(tag)
@@ -3434,7 +3649,9 @@ def _audit_model_plan_against_text(
     for g_idx, g in enumerate(parsed.goals):
         if g_idx not in used_goal_indices:
             audit["ungrounded_proposed_goals"].append(f"ungrounded_extra_goal:{g.key}")
-        if g.subject.role in protected_roles and g.verb in ("place", "pick", "push", "handover"):
+        if (g.subject.role in protected_roles or g.subject.label in protected_roles) and g.verb in (
+            "place", "pick", "push", "handover"
+        ):
             audit["unexplained_requirements"].append(f"violates_explicit_protection:{g.subject.role}")
 
     # 5. Causal edges & explicit ordering verification
@@ -3867,6 +4084,9 @@ def _check_skills_stage(
 ) -> ProgramVerification:
     ungrounded: list[str] = []
     protected = {k.removeprefix("preserve:") for k in plan.protect if k.startswith("preserve:")}
+    other = other_pot_label(obligation.goals)
+    if other:
+        protected.discard(other)
     moved = {g.subject.role for g in (*obligation.goals, *plan.goals)}
     for family, specific in (("mug", {"white_mug","red_mug","yellow_white_mug"}),
                              ("plate", {"left_plate", "right_plate"})):
@@ -3888,6 +4108,11 @@ def _check_skills_stage(
         if g.subject.role not in CANONICAL_ROLES and g.subject.role not in ungrounded:
             ungrounded.append(g.subject.role)
         for q in g.subject.qualifiers:
+            if g.subject.role == "moka_pot" and (
+                    (other and other_pot_label((g,)) == other)
+                    or (ordered_pots(obligation.goals, obligation.ordered)
+                        and ordered_pots(plan.goals, plan.ordered))):
+                continue
             if q not in _GROUNDED_QUALIFIERS or g.subject.role not in ("bowl", "plate"):
                 label = g.subject.label
                 if label not in ungrounded:

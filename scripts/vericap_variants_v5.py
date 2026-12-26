@@ -1156,6 +1156,86 @@ def _scale_collision_bounds(model, geom_ids, factor):
     model.geom_aabb[geom_ids] *= factor
 
 
+def _scale_target(raw, vmeta, goals):
+    """Bind an articulated intervention to the task joint and its owning rigid body."""
+    from cap_harness.validation.evaluators.development import fixture_role
+
+    prefix = vmeta["scale_object"]
+    body = raw.body(prefix + "_main").id
+    if "scale_body" not in vmeta and "scale_joint" not in vmeta:
+        return body, {}
+    joint, part = vmeta.get("scale_joint"), vmeta.get("scale_body")
+    if (not isinstance(joint, str) or not isinstance(part, str)
+            or not joint.startswith(prefix + "_") or not part.startswith(prefix + "_")
+            or fixture_role(joint, goals)["role"] != "task"):
+        raise ValueError("part scale requires a task joint on the named fixture")
+    selected = raw.body(part).id
+    parent = selected
+    while parent and parent != body:
+        parent = int(raw.body_parentid[parent])
+    if (parent != body or selected == body or raw.joint(joint).bodyid[0] != selected
+            or raw.body_jntnum[selected] != 1):
+        raise ValueError("scale body is not the target joint's unique moving body")
+    return selected, dict(scale_joint=joint, scale_body=part)
+
+
+def scale_geometry(raw, vmeta, goals):
+    """Apply the same geometry-only intervention to compiled assets, native and replay."""
+    import mujoco
+
+    prefix = vmeta["scale_object"]
+    scale = np.asarray(vmeta["scale_xyz"], dtype=float)
+    if (scale.shape != (3,) or np.allclose(scale, 1.) or not np.all(scale == scale[0])
+            or not 0.5 < scale[0] < 1.8):
+        raise ValueError(f"invalid scale_xyz={scale.tolist()} for {prefix!r}")
+    body, binding = _scale_target(raw, vmeta, goals)
+    ids = np.flatnonzero(raw.geom_bodyid == body).tolist()
+    if not any(raw.geom_contype[i] or raw.geom_conaffinity[i] for i in ids):
+        raise ValueError("no collision geometry on the selected body")
+    mesh_ids = {}
+    for i in range(raw.ngeom):
+        if raw.geom_type[i] == mujoco.mjtGeom.mjGEOM_MESH:
+            mesh_ids.setdefault(int(raw.geom_dataid[i]), []).append(i)
+    meshes = []
+    for mid, owners in mesh_ids.items():
+        if set(owners).intersection(ids):
+            if set(owners).difference(ids):
+                raise ValueError(f"mesh {mid} on {prefix!r} is shared with unrelated geoms")
+            meshes.append(mid)
+    before = np.c_[raw.geom_pos, raw.geom_size, raw.geom_rbound, raw.geom_aabb]
+    _scale_collision_bounds(raw, ids, float(scale[0]))
+    raw.geom_pos[ids] *= scale
+    raw.geom_size[ids] *= scale
+    for mid in meshes:
+        start = int(raw.mesh_vertadr[mid])
+        raw.mesh_vert[start : start + int(raw.mesh_vertnum[mid])] *= scale
+    after = np.c_[raw.geom_pos, raw.geom_size, raw.geom_rbound, raw.geom_aabb]
+    changed = np.flatnonzero(np.any(before != after, axis=1)).tolist()
+    if changed != ids:
+        raise ValueError("geometry change set differs from bound instance")
+    geoms = {}
+    for i in ids:
+        geoms[f"geom_{i}"] = {
+            "name": raw.geom(i).name,
+            "body": raw.body(raw.geom_bodyid[i]).name,
+            "aabb": [before[i, 7:].tolist(), raw.geom_aabb[i].tolist()],
+            "pos": [before[i, :3].tolist(), raw.geom_pos[i].tolist()],
+            "size": [before[i, 3:6].tolist(), raw.geom_size[i].tolist()],
+        }
+    return {
+        **binding,
+        "changed_ids": changed,
+        "mass_and_inertia": "unchanged",
+        "collision_bounds_scaled": True,
+        "geom_names": [raw.geom(i).name or None for i in ids],
+        "object": prefix,
+        "scale_xyz": scale.tolist(),
+        "scaled_geoms": len(ids),
+        "scaled_meshes": meshes,
+        "geoms": geoms,
+    }
+
+
 def development_adapter_v5(folder: Path, row: dict[str, Any], phase: str, *, base=LiberoAdapter):
     """Restore v5 variant BDDL, camera shift, and object tint identically in native and replay."""
     from cap_harness.vericap.programs.recovery_audit import verified_variant_digest
@@ -1204,80 +1284,29 @@ def development_adapter_v5(folder: Path, row: dict[str, Any], phase: str, *, bas
                     "dx_m": float(model.cam_pos[idx, 0] - before[0]),
                 }
             if "scale_object" in vmeta and "scale_xyz" in vmeta:
-                prefix = str(vmeta["scale_object"])
-                scale = np.asarray(vmeta["scale_xyz"], dtype=float)
-                if scale.shape != (3,) or np.allclose(scale, 1.) or not np.all(scale == scale[0]) or not 0.5 < scale[0] < 1.8:
-                    raise ValueError(f"invalid scale_xyz={scale.tolist()} for {prefix!r}")
-                geom_ids = _object_geoms(model, prefix)
-                raw = model._model
-                before_bounds = raw.geom_aabb.copy()
-                before_geom = np.c_[raw.geom_pos, raw.geom_size, raw.geom_rbound, raw.geom_aabb]
-                _scale_collision_bounds(raw, geom_ids, float(scale[0]))
-                geom_changes: dict[str, Any] = {}
-                scaled_meshes: list[int] = []
-                seen_meshes: set[int] = set()
-                for gid in geom_ids:
-                    gpos_before = model.geom_pos[gid].copy()
-                    gsize_before = model.geom_size[gid].copy()
-                    model.geom_pos[gid] = gpos_before * scale
-                    model.geom_size[gid] = gsize_before * scale
-                    geom_changes[f"geom_{gid}"] = {
-                        "name": raw.geom(gid).name,
-                        "body": raw.body(raw.geom_bodyid[gid]).name,
-                        "aabb": [before_bounds[gid].tolist(), raw.geom_aabb[gid].tolist()],
-                        "pos": [gpos_before.tolist(), model.geom_pos[gid].tolist()],
-                        "size": [gsize_before.tolist(), model.geom_size[gid].tolist()],
-                    }
-                    mid = int(model.geom_dataid[gid])
-                    if mid >= 0 and mid not in seen_meshes and int(model.geom_type[gid]) == int(mujoco.mjtGeom.mjGEOM_MESH):
-                        shared_other = [
-                            j
-                            for j in range(model.ngeom)
-                            if j not in geom_ids
-                            and int(model.geom_type[j]) == int(mujoco.mjtGeom.mjGEOM_MESH)
-                            and int(model.geom_dataid[j]) == mid
-                        ]
-                        if shared_other:
-                            raise ValueError(
-                                f"mesh {mid} on {prefix!r} is shared with unrelated geoms {shared_other}"
-                            )
-                        seen_meshes.add(mid)
-                        vadr = int(model.mesh_vertadr[mid])
-                        vnum = int(model.mesh_vertnum[mid])
-                        model.mesh_vert[vadr : vadr + vnum] *= scale
-                        scaled_meshes.append(mid)
-                # Upload scaled meshes into EGL render context so RGB-D reflects true 3D geometry
+                from cap_harness.validation.evaluators.bddl_declarations import parse_bddl_text
+
+                prefix = vmeta["scale_object"]
+                geometry = scale_geometry(model._model, vmeta, parse_bddl_text(bddl_text).goal_predicates)
+                # Upload scaled meshes into EGL render context so RGB-D reflects true 3D geometry.
                 rc = getattr(env.env.sim, "_render_context_offscreen", None)
                 if rc is not None and getattr(rc, "con", None) is not None:
-                    for mid in scaled_meshes:
+                    for mid in geometry["scaled_meshes"]:
                         mujoco.mjr_uploadMesh(model._model, rc.con, mid)
-                # If scaled upward, lift slightly so object settles onto support without initial penetration impulse
+                # Lift enlarged free objects before settling. Articulated parts retain their joint state.
                 jname = f"{prefix}_joint0"
                 z_lift = 0.0
-                if jname in model.joint_names and float(scale[2]) > 1.0:
+                factor = geometry["scale_xyz"][2]
+                if "scale_body" not in geometry and jname in model.joint_names and factor > 1.0:
                     q = data.get_joint_qpos(jname).copy()
-                    z_lift = float((scale[2] - 1.0) * 0.06)
+                    z_lift = float((factor - 1.0) * 0.06)
                     q[2] += z_lift
                     data.set_joint_qpos(jname, q)
                 env.env.sim.forward()
                 changes["scale_object"] = prefix
-                changes["scale_xyz"] = scale.tolist()
-                after_geom = np.c_[raw.geom_pos, raw.geom_size, raw.geom_rbound, raw.geom_aabb]
-                changed = np.flatnonzero(np.any(before_geom != after_geom, axis=1)).tolist()
-                if changed != geom_ids:
-                    raise ValueError("geometry change set differs from bound instance")
-                changes["geometry_scale"] = {
-                    "changed_ids": changed,
-                    "mass_and_inertia": "unchanged",
-                    "collision_bounds_scaled": True,
-                    "geom_names": [model.geom_id2name(i) for i in geom_ids],
-                    "object": prefix,
-                    "scale_xyz": scale.tolist(),
-                    "scaled_geoms": len(geom_ids),
-                    "scaled_meshes": scaled_meshes,
-                    "pre_settle_z_lift_m": round(z_lift, 6),
-                    "geoms": geom_changes,
-                }
+                changes["scale_xyz"] = geometry["scale_xyz"]
+                geometry["pre_settle_z_lift_m"] = round(z_lift, 6)
+                changes["geometry_scale"] = geometry
             if "tint" in vmeta:
                 prefix = str(vmeta.get("tint_object", ""))
                 tint = np.asarray(vmeta["tint"], dtype=float)

@@ -143,6 +143,191 @@ def _verify_public_delivery(folder: Path, reply: dict, proposal: dict, ledger: P
         raise RegistrationMismatchError("unregistered edit of author output")
 
 
+def _strip_attempt_event_wrapper(record: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in record.items() if k not in ("event", "step")}
+
+
+def _verify_agy_public_delivery(
+    folder: Path,
+    reply: dict[str, Any],
+    proposal: dict[str, Any],
+    ledger: Path,
+    *,
+    budget_limit: int = 2200,
+) -> None:
+    """Match an executed agy suffix to the archived request, public pixels, and stream receipt."""
+    import numpy as np
+    from PIL import Image
+
+    from .author_backend import ALLOWED_AGY_TOOLS, AgyCLIBackend, frame_png_bytes
+    from .author_ledger import (
+        LedgerIntegrityError,
+        _validate_agy_cli_argv,
+        _validate_agy_labels,
+        read_ledger_strict,
+    )
+    from .semantics import _strip_code_fences, normalize_author_literals
+
+    identity = reply["attempt_id"]
+    if len(identity) != 32 or any(c not in "0123456789abcdef" for c in identity):
+        raise RegistrationMismatchError("invalid agy delivery identity")
+    if not ledger.is_file():
+        raise RegistrationMismatchError(f"missing agy ledger file: {ledger}")
+    try:
+        ledger_rows = read_ledger_strict(ledger)
+    except (OSError, LedgerIntegrityError) as exc:
+        raise RegistrationMismatchError(f"corrupt or unreadable agy ledger: {exc}") from exc
+    matched = [r for r in ledger_rows if r.get("attempt_id") == identity]
+    if [r.get("phase") for r in matched] != ["queued", "started", "finished"]:
+        raise RegistrationMismatchError("agy delivery lifecycle missing or invalid in ledger")
+    q_row, s_row, f_row = matched
+    if _strip_attempt_event_wrapper(reply) != f_row:
+        raise RegistrationMismatchError("agy reply differs from finished ledger record")
+    for key in (
+        "attempt_id",
+        "request_sha256",
+        "view_sha256",
+        "model_id",
+        "effort",
+        "cli_argv",
+        "purpose",
+        "turn",
+        "provider",
+        "delivery_channel",
+    ):
+        if q_row.get(key) != f_row.get(key) or s_row.get(key) != f_row.get(key):
+            raise RegistrationMismatchError(f"agy ledger identity conflict for field {key}")
+    if f_row.get("status") != "succeeded" or f_row.get("zero_violation_certified") is not True:
+        raise RegistrationMismatchError("agy delivery finished status or zero_violation_certified not verified")
+    ts_keys = ("queued_at", "started_at", "finished_at")
+    if any(k in q_row or k in s_row or k in f_row for k in ts_keys):
+        qt, st, ft = q_row.get("queued_at"), s_row.get("started_at"), f_row.get("finished_at")
+        if not all(type(x) in (int, float) and np.isfinite(x) for x in (qt, st, ft)) or not (qt <= st <= ft):
+            raise RegistrationMismatchError("agy ledger timestamps missing, non-finite, or non-monotonic")
+    cli_log_file = reply.get("cli_log_file")
+    cli_log_sha = reply.get("cli_log_sha256")
+    if not isinstance(cli_log_sha, str) or len(cli_log_sha) != 64 or any(c not in "0123456789abcdef" for c in cli_log_sha):
+        raise RegistrationMismatchError("missing or invalid agy cli_log_sha256")
+    if cli_log_file is not None:
+        if not isinstance(cli_log_file, str) or cli_log_file != f"{identity}.cli.log" or "/" in cli_log_file or "\\" in cli_log_file or ".." in cli_log_file:
+            raise RegistrationMismatchError("invalid agy cli_log_file")
+        clp = (ledger.parent / cli_log_file).resolve()
+        if clp.parent != ledger.parent.resolve() or not clp.is_file():
+            raise RegistrationMismatchError(f"missing or escaped agy cli log file: {clp}")
+        if sha256_bytes(clp.read_bytes()) != cli_log_sha:
+            raise RegistrationMismatchError("agy cli log file sha256 mismatch")
+    elif "cli_log_file" in f_row:
+        raise RegistrationMismatchError("missing agy cli_log_file")
+    if _validate_agy_cli_argv(reply.get("cli_argv"), reply.get("model_id"), reply.get("effort")):
+        raise RegistrationMismatchError("invalid agy cli_argv")
+    if _validate_agy_labels(reply.get("reported_model_labels"), reply.get("effort"), reply.get("model_id")):
+        raise RegistrationMismatchError("invalid agy reported_model_labels")
+    sfile = reply.get("stream_file")
+    if not isinstance(sfile, str) or sfile != f"{identity}.jsonl" or "/" in sfile or "\\" in sfile or ".." in sfile:
+        raise RegistrationMismatchError("invalid agy stream_file")
+    sp = (ledger.parent / sfile).resolve()
+    if sp.parent != ledger.parent.resolve() or not sp.is_file():
+        raise RegistrationMismatchError(f"missing or escaped agy stream file: {sp}")
+    raw_stream = sp.read_bytes()
+    if sha256_bytes(raw_stream) != reply.get("stream_sha256"):
+        raise RegistrationMismatchError("agy stream file sha256 mismatch")
+    parsed = AgyCLIBackend._parse_stream_json(raw_stream.decode("utf-8"))
+    if parsed["issues"]:
+        raise RegistrationMismatchError(f"agy stream integrity issues: {parsed['issues']}")
+    init_ev = parsed["init"]
+    result_ev = parsed["result"]
+    if not init_ev or not result_ev:
+        raise RegistrationMismatchError("agy stream missing init or result event")
+    if init_ev.get("model") != reply.get("reported_model"):
+        raise RegistrationMismatchError("agy stream init model differs from ledger receipt")
+    if str(result_ev.get("status") or "").lower() != "success":
+        raise RegistrationMismatchError("agy stream result status is not success")
+    if result_ev.get("usage") != reply.get("usage"):
+        raise RegistrationMismatchError("agy stream usage differs from ledger receipt")
+    if result_ev.get("conversation_id") != reply.get("conversation_id"):
+        raise RegistrationMismatchError("agy stream conversation_id differs from ledger receipt")
+    import posixpath
+    import re
+
+    tool_events = parsed.get("all_tool_events") or parsed["tool_calls"]
+    if not parsed["tool_calls"] or not tool_events:
+        raise RegistrationMismatchError("missing required read_file calls in agy stream")
+    seen_files: set[str] = set()
+    seen_parents: set[str] = set()
+    allowed_tmp_roots = {
+        posixpath.normpath("/tmp"),
+        posixpath.normpath("/var/tmp"),
+    }
+    workdir_name_re = re.compile(r"^vericap-agy-[A-Za-z0-9_-]+$")
+    for tc in tool_events:
+        if tc.get("tool_name") not in ALLOWED_AGY_TOOLS:
+            raise RegistrationMismatchError(f"forbidden tool in agy stream: {tc.get('tool_name')}")
+        if tc.get("error"):
+            raise RegistrationMismatchError(f"agy stream tool call reported error: {tc.get('error')}")
+        paths, p_issues = AgyCLIBackend._extract_param_paths(tc.get("parameters") or {})
+        if p_issues or len(paths) != 1:
+            raise RegistrationMismatchError(f"unauthorized or ambiguous tool parameters in agy stream: issues={p_issues} paths={paths}")
+        target = paths[0]
+        if not target.startswith("/") or ".." in Path(target).parts:
+            raise RegistrationMismatchError(f"unauthorized file access in agy stream: {target}")
+        if posixpath.normpath(target) != target:
+            raise RegistrationMismatchError(f"non-canonical file path in agy stream: {target}")
+        parent = posixpath.dirname(target)
+        base = posixpath.basename(target)
+        if (
+            posixpath.dirname(parent) not in allowed_tmp_roots
+            or not workdir_name_re.fullmatch(posixpath.basename(parent))
+            or base not in ("request.json", "view.png")
+        ):
+            raise RegistrationMismatchError(f"unauthorized file access in agy stream: {target}")
+        seen_parents.add(parent)
+        seen_files.add(base)
+    if len(seen_parents) != 1 or seen_files != {"request.json", "view.png"}:
+        raise RegistrationMismatchError(f"incomplete or mixed agy tool access: files={sorted(seen_files)} parents={sorted(seen_parents)}")
+    raw_sha = reply.get("raw_output_sha256")
+    if not isinstance(raw_sha, str) or len(raw_sha) != 64 or any(c not in "0123456789abcdef" for c in raw_sha):
+        raise RegistrationMismatchError("missing or invalid agy raw_output_sha256")
+    raw_out = str((proposal.get("author_meta") or {}).get("raw_output") or "")
+    if not raw_out.strip() or not str(proposal.get("code") or "").strip():
+        raise RegistrationMismatchError("empty agy output or code")
+    if str(result_ev.get("response") or "").strip() != raw_out.strip():
+        raise RegistrationMismatchError("agy stream response differs from proposal raw_output")
+    if sha256_bytes(raw_out.encode("utf-8")) != raw_sha:
+        raise RegistrationMismatchError("agy raw output digest mismatch")
+    request = {k: v for k, v in proposal.items() if k not in ("event", "step", "author_meta", "code")}
+    step = proposal["step"]
+    if (
+        step != reply["step"]
+        or request["turn"] != reply["turn"]
+        or request["remaining"] != budget_limit - step
+        or abs(float(request["time_s"]) - step * 0.05) > 1e-6
+        or sha256_bytes(canonical_request_bytes(request)) != reply["request_sha256"]
+    ):
+        raise RegistrationMismatchError("executed agy request differs from public packet")
+    history = []
+    for event in _read_jsonl(folder / "events.jsonl"):
+        if event.get("attempt_id") == identity and event.get("phase") == "queued":
+            break
+        if event["event"] == "public_frame" and event["camera"] == "agentview":
+            history.append(event)
+    else:
+        raise RegistrationMismatchError("missing agy queue marker")
+    if (
+        not history
+        or history[-1]["step"] != step
+        or history[-1]["masked"] is not False
+        or history[-1]["depth_pixels"] <= 0
+    ):
+        raise RegistrationMismatchError("no current unmasked frame for agy author")
+    with Image.open(folder / f"views/{step:04d}-agentview.png") as image:
+        pixels = frame_png_bytes(np.asarray(image))
+    if sha256_bytes(pixels) != reply["view_sha256"]:
+        raise RegistrationMismatchError("public image does not match agy delivery")
+    code = _strip_code_fences(raw_out)
+    if normalize_author_literals(code) != proposal["code"]:
+        raise RegistrationMismatchError("unregistered edit of agy author output")
+
+
 _VARIANT_PARAM_KEYS: tuple[str, ...] = (
     "template",
     "short_template",
@@ -161,9 +346,12 @@ _VARIANT_PARAM_KEYS: tuple[str, ...] = (
     "tint_object",
     "camera_dx_m",
     "scale_object",
+    "scale_body",
+    "scale_joint",
     "scale_factor",
     "scale_xyz",
     "design_obligations",
+    "required_order",
     "reference_item",
     "variant_params_version",
     "replace_object",
@@ -179,6 +367,27 @@ def compute_variant_params_digest(vmeta: dict[str, Any]) -> str:
     """Deterministic SHA-256 over all immutable intervention and identity parameters of a variant."""
     payload = {k: vmeta[k] for k in _VARIANT_PARAM_KEYS if k in vmeta}
     return _sha256_json(payload)
+
+
+def verify_fixture_scale(vmeta, native):
+    """For articulated fixtures bind every changed geom to the declared moving body."""
+    geometry = native.get("geometry_scale") or {}
+    fields = {"scale_body", "scale_joint"}
+    if not fields.intersection(vmeta.keys() | geometry.keys() | native.keys()):
+        return
+    if (fields.intersection(native) or not vmeta.get("scale_object") or not vmeta.get("scale_xyz")
+            or any(not isinstance(vmeta.get(k), str) or not vmeta[k] or vmeta[k] != geometry.get(k)
+                   for k in fields)
+            or geometry.get("object") != vmeta["scale_object"]
+            or geometry.get("collision_bounds_scaled") is not True):
+        raise RegistrationMismatchError("fixture scale binding mismatch")
+    changed = geometry.get("changed_ids")
+    geoms = geometry.get("geoms")
+    if (not isinstance(changed, list) or not changed or any(type(i) is not int or i < 0 for i in changed)
+            or len(set(changed)) != len(changed) or geometry.get("scaled_geoms") != len(changed)
+            or not isinstance(geoms, dict) or set(geoms) != {f"geom_{i}" for i in changed}
+            or any(not isinstance(g, dict) or g.get("body") != vmeta["scale_body"] for g in geoms.values())):
+        raise RegistrationMismatchError("fixture scale geometry mismatch")
 
 
 def verified_variant_digest(vmeta: dict[str, Any]) -> str:
@@ -217,7 +426,7 @@ def expected_author_signature(planner: str | None) -> dict[str, Any] | None:
         }
     if base in ("v5-codex", "v5-codex-recovery"):
         return dict(author_modes={"model_direct"}, delivery_channels={"codex_cli"}, is_v5=True)
-    if base == "v5-agy":
+    if base in ("v5-agy", "v5-agy-recovery"):
         return {
             "author_modes": {"model_direct"},
             "delivery_channels": {"agy_cli_auto"},
@@ -396,6 +605,13 @@ def _verify_control_continuity(slot_dir: Path, expected_steps: int, ep: dict[str
         )
     if ep.get("init_mode") == "seeded" and header.get("selected_init_state_index") is not None:
         raise RegistrationMismatchError(f"unexpected saved init index in seeded slot {slot_dir}")
+    if ep.get("init_mode") == "saved":
+        index = header.get("selected_init_state_index")
+        if (type(index) is not int or not 0 <= index < 5 or type(ep.get("seed")) is not int
+                or type(header["seed"]) is not int or ep["seed"] != index + 1
+                or type(header.get("reset_ticks")) is not int or header["reset_ticks"] != 10
+                or header.get("internal_timestep") != 10):
+            raise RegistrationMismatchError(f"saved index, seed or reset timing mismatch in {slot_dir}")
     for field in ("qpos", "qvel"):
         vector = header.get(field)
         if not isinstance(vector, list) or not vector or not all(
@@ -411,6 +627,41 @@ def _verify_control_continuity(slot_dir: Path, expected_steps: int, ep: dict[str
         if cmd.get("before_timestep") != base_ts + step - 1 or tick.get("internal_timestep") != base_ts + step:
             raise RegistrationMismatchError(f"control timestep discontinuity at step {step} in {slot_dir}")
     return header
+
+
+def _verify_saved_receipt(slot_dir, batch_dir, row, request, header, score):
+    """Saved-state evaluation has five distinct reservations in each task namespace."""
+    ep = row["episode"]
+    index = row.get("saved_index")
+    if (batch_dir is None or ep.get("init_mode") != "saved" or ep.get("benchmark") != "libero-pro"
+            or type(index) is not int or not 0 <= index < 5 or type(ep.get("task_id")) is not int
+            or ep["task_id"] < 0 or not isinstance(ep.get("suite"), str) or not ep["suite"].isidentifier()
+            or type(ep.get("seed")) is not int or ep["seed"] != index+1
+            or type(header.get("selected_init_state_index")) is not int
+            or header["selected_init_state_index"] != index or ep.get("max_steps") != 2200
+            or type(request.get("saved_index")) is not int or request["saved_index"] != index
+            or request.get("stage") != "evaluation" or request.get("episode") != ep
+            or not row.get("instruction") or request.get("instruction") != row["instruction"]
+            or "variant_v5" in row or row.get("fault") or row.get("outage") or row.get("keyframes")):
+        raise RegistrationMismatchError("invalid formal saved-state binding")
+    reservation = batch_dir / "saved" / ep["suite"] / str(ep["task_id"]) / f"{index}.json"
+    if (not reservation.is_file() or reservation.resolve() != reservation.absolute()
+            or slot_dir.resolve() != slot_dir.absolute() or batch_dir.resolve() not in slot_dir.resolve().parents):
+        raise RegistrationMismatchError("missing or redirected saved-state reservation")
+    actual = _read_json(reservation)
+    expected = dict(episode=ep, saved_index=index, folder=str(slot_dir.relative_to(batch_dir)))
+    if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise RegistrationMismatchError("saved-state reservation differs from episode")
+    digest = initial_state_digest(header)
+    if request.get("expected_initial") != digest or row.get("expected_initial") != digest:
+        raise RegistrationMismatchError("saved-state reset differs from admitted layout")
+    if score is not None and (
+            type(score.get("saved_index")) is not int or score["saved_index"] != index
+            or score.get("episode") != ep or score.get("replay_initial_state_sha256") != digest
+            or type(score.get("reset_steps")) is not int or score["reset_steps"] != 10
+            or type(score.get("pid")) is not int or type(request.get("pid")) is not int
+            or min(score["pid"], request["pid"]) <= 0 or score["pid"] == request["pid"]):
+        raise RegistrationMismatchError("saved-state replay identity mismatch")
 
 
 def verify_slot_identity(
@@ -587,6 +838,7 @@ def verify_slot_identity(
                     raise RegistrationMismatchError(f"native-variant.json camera shift mismatch in {slot_dir}")
             if "tint" in vmeta and nv.get("tint_object") != vmeta.get("tint_object"):
                 raise RegistrationMismatchError(f"native-variant.json tint_object mismatch in {slot_dir}")
+            verify_fixture_scale(vmeta, nv)
             if "scale_object" in vmeta:
                 actual_scale_obj = nv.get("scale_object") or (nv.get("geometry_scale") or {}).get("object")
                 if actual_scale_obj != vmeta.get("scale_object"):
@@ -610,6 +862,8 @@ def verify_slot_identity(
     # Control continuity and initial state check when native finished
     if has_native and native_meta is not None:
         header = _verify_control_continuity(slot_dir, int(native_meta.get("steps", -1)), reg_ep or {})
+        if plan and plan.get("stage") == "7-formal":
+            _verify_saved_receipt(slot_dir, batch_dir, registered_row, req, header, score_meta)
         if req.get("placement_version") != header.get("placement", {}).get("version"):
             raise RegistrationMismatchError("missing or inconsistent placement evidence")
         if "initial_state_sha256" in native_meta or (plan and plan.get("identity_version") in (2, 3)):
@@ -651,10 +905,26 @@ def verify_slot_identity(
             elif ev.get("event") == "author_attempt":
                 attempts.append(ev)
 
+    limit = registered_row.get("prereg_budget_limit")
+    if req.get("prereg_budget_limit") != limit or (limit is not None and (
+            type(limit) is not int or not 0 < limit <= reg_ep["max_steps"]
+            or (has_native and native_meta["steps"] > limit))):
+        raise RegistrationMismatchError("strategy control budget mismatch")
     if req.get("fault") != registered_row.get("fault"):
         raise RegistrationMismatchError("fault schedule mismatch")
     settings = (plan or {}).get("author_settings")
     author_kind = (eff_planner or "").partition("+")[0]
+    subscription = (plan or {}).get("channel") == "codex_subscription" and author_kind == "v5-astra"
+    fixed_rule = subscription and plan.get("stage") == "5-recovery"
+    if subscription or "subscription" in req:
+        from vericap_astra_subscription import verify_slot
+
+        if not subscription:
+            raise RegistrationMismatchError("subscription channel missing from registration")
+        try:
+            verify_slot(slot_dir, req, plan, attempts, proposals, limit or reg_ep["max_steps"])
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+            raise RegistrationMismatchError("unverified subscription delivery") from exc
     if author_kind in ("v5-codex", "v5-codex-recovery"):
         from .author_settings import author_settings
 
@@ -682,7 +952,7 @@ def verify_slot_identity(
             if [a["phase"] for a in seq]!=["queued","started","finished"]:
                 raise RegistrationMismatchError("incomplete attempt")
             for att in seq:
-                if (att.get("model_id")!=settings["model"] or att.get("reasoning_effort")!="medium"
+                if (att.get("model_id")!=settings["model"] or att.get("reasoning_effort")!=settings["reasoning_effort"]
                         or att.get("turn")!=i+int(recovery) or att["attempt_id"]!=identity
                         or att.get("delivery_channel")!="codex_cli" or att.get("author_mode")!="model_direct"):
                     raise RegistrationMismatchError("invalid Codex attribution")
@@ -692,7 +962,7 @@ def verify_slot_identity(
                     or args[args.index("-i")+1:args.index("-i")+2] != ["/public/view.png"]
                     or args.count("--model") != 1
                     or args[args.index("--model")+1:args.index("--model")+2] != [settings["model"]]
-                    or [a for a in args if a.startswith("model_reasoning_effort=")] != ['model_reasoning_effort="medium"']
+                    or [a for a in args if a.startswith("model_reasoning_effort=")] != [f'model_reasoning_effort="{settings["reasoning_effort"]}"']
                     or any(any(a.get(k)!=last.get(k) for k in ("cli_argv","view_sha256","request_sha256"))
                            for a in seq)):
                 raise RegistrationMismatchError("changed Codex request")
@@ -712,7 +982,7 @@ def verify_slot_identity(
                     raise RegistrationMismatchError("invalid Codex event audit") from exc
                 if (last.get("delivery_uncertain") is not False or last.get("isolation_violation") is not False
                         or not last.get("usage") or last.get("reported_model") not in (None,settings["model"])
-                        or last.get("reported_effort") not in (None,"medium")):
+                        or last.get("reported_effort") not in (None,settings["reasoning_effort"])):
                     raise RegistrationMismatchError("unreconciled Codex submission")
                 replies.append(last)
         if len(replies)!=len(model_proposals):
@@ -727,15 +997,131 @@ def verify_slot_identity(
             if (plan or {}).get("delivery_policy") == "public-receipt-1":
                 _verify_public_delivery(slot_dir, reply, prop, Path(plan["ledger"]))
 
-    if settings and (eff_planner or "").partition("+")[0] in {"v5-agy", "v5-astra", "v5-exchange"}:
+    if author_kind in ("v5-agy", "v5-agy-recovery") and (
+        author_kind == "v5-agy-recovery" or settings is not None or (plan or {}).get("identity_version") == 3
+    ):
+        from .author_ledger import validate_agy_receipt
+        from .author_settings import author_settings
+
+        if settings != author_settings(eff_planner) or settings != req.get("author_settings"):
+            raise RegistrationMismatchError("unregistered agy settings")
+        recovery = author_kind == "v5-agy-recovery"
+        if recovery and (
+            not proposals
+            or proposals[0].get("turn") != 0
+            or proposals[0]["author_meta"].get("author_mode") != "rule"
+            or proposals[0]["author_meta"].get("delivery_channel") != "rule"
+        ):
+            raise RegistrationMismatchError("missing fixed rule opening for v5-agy-recovery")
+        from .semantics import rule_baseline_v5
+
+        if recovery and proposals[0].get("code") != rule_baseline_v5(expected_instruction):
+            raise RegistrationMismatchError("fixed opening differs from rule")
+        model_proposals = proposals[int(recovery):]
+        journal = slot_dir / "author_attempts.jsonl"
+        if (attempts or journal.exists()) and _read_jsonl(journal) != attempts:
+            raise RegistrationMismatchError("inconsistent agy attempt journal")
+        ids = list(dict.fromkeys(a["attempt_id"] for a in attempts))
+        if len(ids) > 3 - int(recovery) or len(attempts) != 3 * len(ids):
+            raise RegistrationMismatchError("invalid agy attempt count")
+        replies = []
+        for i, identity in enumerate(ids):
+            seq = attempts[3 * i : 3 * i + 3]
+            if [a["phase"] for a in seq] != ["queued", "started", "finished"]:
+                raise RegistrationMismatchError("incomplete agy attempt lifecycle")
+            last = seq[-1]
+            for att in seq:
+                if (
+                    att.get("model_id") != settings["model"]
+                    or att.get("effort") != settings["effort"]
+                    or att.get("turn") != i + int(recovery)
+                    or att.get("attempt_id") != identity
+                    or att.get("attempt_number") != i + 1
+                    or att.get("provider") != "gemini_agy_cli"
+                    or att.get("delivery_channel") != "agy_cli_auto"
+                    or att.get("author_mode") != "model_direct"
+                ):
+                    raise RegistrationMismatchError("invalid agy attribution")
+            last = seq[-1]
+            if (
+                seq[0].get("status") != "queued"
+                or seq[1].get("status") != "in_flight"
+                or last.get("status") not in ("succeeded", "failed")
+                or any(
+                    any(a.get(k) != last.get(k) for k in ("cli_argv", "view_sha256", "request_sha256"))
+                    for a in seq
+                )
+            ):
+                raise RegistrationMismatchError("invalid agy lifecycle or changed request")
+            if last.get("status") == "succeeded":
+                vcheck = validate_agy_receipt(
+                    last,
+                    expected_attempt_id=identity,
+                    expected_model_id=settings["model"],
+                    expected_effort=settings["effort"],
+                )
+                if not vcheck["accepted"]:
+                    raise RegistrationMismatchError(
+                        f"rejected agy receipt in {slot_dir}: {vcheck['reasons']}"
+                    )
+                if not (plan and plan.get("ledger")):
+                    raise RegistrationMismatchError("missing required plan ledger for agy verification")
+                lpath = Path(plan["ledger"])
+                if not lpath.is_file():
+                    raise RegistrationMismatchError(f"missing agy ledger: {lpath}")
+                matched = [r for r in _read_jsonl(lpath) if r["attempt_id"] == identity]
+                stripped_seq = [_strip_attempt_event_wrapper(r) for r in seq]
+                if (
+                    len(matched) != 3
+                    or [r["phase"] for r in matched] != ["queued", "started", "finished"]
+                    or stripped_seq != matched
+                ):
+                    raise RegistrationMismatchError("agy slot journal does not match master ledger")
+                sfile = last.get("stream_file")
+                if not isinstance(sfile, str) or sfile != f"{identity}.jsonl":
+                    raise RegistrationMismatchError("invalid agy stream_file")
+                sp = (lpath.parent / sfile).resolve()
+                if sp.parent != lpath.parent.resolve() or not sp.is_file() or hashlib.sha256(sp.read_bytes()).hexdigest() != last.get("stream_sha256"):
+                    raise RegistrationMismatchError("agy stream file missing, escaped, or sha256 mismatch")
+                replies.append(last)
+            elif i + 1 < len(ids):
+                raise RegistrationMismatchError("unexpected retry after non-success agy attempt")
+        if len(replies) != len(model_proposals):
+            raise RegistrationMismatchError("agy reply count mismatch")
+        budget_limit = int(
+            registered_row.get("prereg_budget_limit")
+            or (registered_row.get("episode") or {}).get("max_steps")
+            or 2200
+        )
+        for reply, prop in zip(replies, model_proposals, strict=True):
+            meta = prop["author_meta"]
+            if any(
+                meta.get(k) != reply.get(k)
+                for k in ("attempt_id", "model_id", "effort", "request_sha256", "view_sha256", "usage")
+            ):
+                raise RegistrationMismatchError("agy proposal metadata differs from receipt")
+            raw_sha = reply.get("raw_output_sha256")
+            raw_out = str(meta.get("raw_output") or "")
+            if not raw_out.strip() or not isinstance(raw_sha, str) or hashlib.sha256(raw_out.encode("utf-8")).hexdigest() != raw_sha:
+                raise RegistrationMismatchError("agy raw output missing or digest mismatch")
+            if (plan or {}).get("delivery_policy") == "public-receipt-1":
+                if not (plan and plan.get("ledger")):
+                    raise RegistrationMismatchError("missing required plan ledger for agy public delivery")
+                _verify_agy_public_delivery(
+                    slot_dir, reply, prop, Path(plan["ledger"]), budget_limit=budget_limit
+                )
+
+    if settings and (eff_planner or "").partition("+")[0] in {"v5-agy", "v5-agy-recovery", "v5-astra", "v5-exchange"}:
         if settings != req.get("author_settings"):
             raise RegistrationMismatchError(f"author settings differ from registration in {slot_dir}")
         effort_key = "effort" if "effort" in settings else "reasoning_effort"
-        for prop in proposals:
+        for idx_p, prop in enumerate(proposals):
+            if idx_p == 0 and (author_kind == "v5-agy-recovery" or fixed_rule):
+                continue
             meta = prop.get("author_meta") or {}
             if meta.get("model_id") != settings["model"] or meta.get(effort_key) != settings[effort_key]:
                 raise RegistrationMismatchError(f"proposal model or effort differs from registration in {slot_dir}")
-    if plan and plan.get("identity_version") == 3 and "agy" in eff_planner:
+    if plan and plan.get("identity_version") == 3 and "agy" in eff_planner and author_kind != "v5-agy-recovery":
         if not attempts or any(a.get("model_id") != plan["model"] for a in attempts):
             raise RegistrationMismatchError(f"unregistered model identity in {slot_dir}")
     if expected_instruction and proposals:
@@ -747,10 +1133,12 @@ def verify_slot_identity(
                 )
 
     author_sig = expected_author_signature(eff_planner)
+    if subscription:
+        author_sig = dict(author_sig, delivery_channels={"codex_subscription"})
     if author_sig is not None and (has_native or has_score or require_complete):
         if proposals:
             for index, prop in enumerate(proposals):
-                if index == 0 and author_kind == "v5-codex-recovery":
+                if index == 0 and (author_kind in ("v5-codex-recovery", "v5-agy-recovery") or fixed_rule):
                     continue
                 ameta = prop.get("author_meta") or {}
                 amode = ameta.get("author_mode")
@@ -908,6 +1296,8 @@ def guard_slot_submission(
 
     insp = inspect_slot(slot_dir)
     if phase == "native":
+        if (plan or {}).get("channel") == "codex_subscription" and insp.status == "interrupted_prefix":
+            raise DuplicateSubmissionError("interrupted subscription slot requires prefix review, never restart native")
         if insp.has_native_json or insp.has_score_json:
             raise DuplicateSubmissionError(
                 f"refusing duplicate native submission for already-finalized slot {slot_dir}"

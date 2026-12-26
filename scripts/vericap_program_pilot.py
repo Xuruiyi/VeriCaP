@@ -19,7 +19,8 @@ from vericap_aspire_worker import Episode
 from cap_harness.artifacts import atomic_json
 from cap_harness.vericap.programs.author_settings import author_settings
 
-BASE = Path("validation-artifacts/vericap-programs").resolve()
+DEFAULT_BASE = Path("validation-artifacts/vericap-programs").resolve()
+BASE = Path(os.environ.get("VERICAP_EVIDENCE_ROOT", DEFAULT_BASE)).resolve()
 LANES = 3
 LANE_CAPACITY = 8
 
@@ -31,7 +32,8 @@ def development_lane(*, inherited=None):
     A worker keeps the same open file description as its parent. If the
     launcher exits, the last surviving worker still holds the reservation.
     """
-    root = BASE / ".r6-simulation-lanes"
+    # The storage device never grants extra compute capacity.
+    root = (DEFAULT_BASE if os.environ.get("VERICAP_EVIDENCE_ROOT") else BASE) / ".r6-simulation-lanes"
     root.mkdir(parents=True, exist_ok=True)
     paths = [root / f"lane-{i}.lock" for i in range(LANES)]
     if inherited is not None:
@@ -159,6 +161,7 @@ def _slot_identity_meta(folder: Path, plan: dict | None, row: dict, planner: str
         "instruction": row.get("instruction"),
         "expected_initial": row.get("expected_initial"),
         "fault": row.get("fault"),
+        "prereg_budget_limit": row.get("prereg_budget_limit"),
     }
     if plan and "mujoco_version" in plan:
         import mujoco
@@ -216,7 +219,7 @@ def development_backend(folder, row, phase, plan):
     return base
 
 
-def worker(folder, row, planner, phase, *, expected_snapshot_sha256=None, plan=None):
+def worker(folder, row, planner, phase, *, expected_snapshot_sha256=None, plan=None, subscription=None):
     from vericap_libero40_trial import native, replay
 
     from cap_harness.vericap.programs.recovery_audit import guard_slot_submission
@@ -253,6 +256,20 @@ def worker(folder, row, planner, phase, *, expected_snapshot_sha256=None, plan=N
             if eff_planner != row["policy"]:
                 raise ValueError("registered and active policies differ")
         expected = author_settings(eff_planner)
+        if (plan or {}).get("channel") == "codex_subscription" and _is_model_planner(eff_planner):
+            if (eff_planner != "v5-astra" or subscription is None or plan.get("author_settings") != expected
+                    or plan.get("ledger") != str(subscription.ledger)
+                    or plan.get("registration_sha256") != subscription.registration
+                    or str(path.relative_to(subscription.ledger.parent)) != subscription.opportunity):
+                raise ValueError("unregistered subscription worker")
+            options["subscription"] = subscription
+        elif subscription is not None:
+            raise ValueError("unregistered subscription channel")
+        if eff_planner.partition("+")[0] in {"v5-agy", "v5-agy-recovery"}:
+            active = os.environ.get("VERICAP_AGY_LEDGER")
+            if (not active or not plan or not plan.get("ledger")
+                    or Path(active).resolve() != Path(plan["ledger"]).resolve()):
+                raise ValueError("active agy ledger differs from registration")
         if expected and plan:
             if plan.get("author_settings", expected) != expected or plan.get("model", expected["model"]) != expected["model"]:
                 raise ValueError("development author differs from registration")
@@ -458,7 +475,7 @@ def run(folder, plan, jobs, *, resume=False):
                                 if att.get("phase") == "finished" and att.get("author_mode") == "model_direct":
                                     finished.append(att)
                 recent = sorted(finished, key=lambda a: a.get("finished_at", 0))[-2:]
-                if any(a.get("isolation_violation") or a.get("delivery_uncertain") or (a.get("delivery_channel")=="codex_cli" and a["status"]!="succeeded") for a in finished) or (
+                if any(a.get("isolation_violation") or a.get("delivery_uncertain") or (a.get("delivery_channel") in ("codex_cli", "agy_cli_auto") and a["status"]!="succeeded") for a in finished) or (
                     len(recent) == 2 and all(a["status"] != "succeeded" for a in recent)
                 ):
                     return {**row, "passed": False, "status": "not_started", "error": "author service stopped"}
@@ -562,10 +579,13 @@ def main():
             "v5-rescan-only+explicit-park",
             "v5-gemini",
             "v5-agy",
+            "v5-agy-recovery",
             "v5-agy+explicit-park",
             "v5-agy+no-recovery",
             "v5-astra",
             "v5+no-recovery",
+            "v5+rank=current_only+no-recovery",
+            "v5+rank=successor_aware+no-recovery",
             "v5+explicit-park",
             "v5+backtrack-rim",
             "v5+backtrack-pkg",

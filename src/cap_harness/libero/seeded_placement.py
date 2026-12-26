@@ -20,6 +20,38 @@ MAX_DESCENT_M = 0.2
 EPS_M = 1e-7
 
 
+class PlacementConflict(ValueError):
+    """Keep evaluator evidence out of the exception text and policy inputs."""
+
+    def __init__(self, message, *, evidence=None):
+        super().__init__(message)
+        self.evidence = evidence
+
+
+def _conflict(model, data, scratch, contact, changes):
+    """Identify the rejecting contact in the scratch state, before any edits commit."""
+    import mujoco as mj
+
+    distance, first, second, normal_z, g1, g2 = contact
+
+    def member(body, geom):
+        start = int(model.body_jntadr[body])
+        joints = range(start, start + int(model.body_jntnum[body]))
+        return dict(welded_body=int(body), body_name=model.body(body).name,
+                    geometry=int(geom), geometry_name=model.geom(geom).name,
+                    geometry_body=int(model.geom_bodyid[geom]),
+                    position=scratch.geom_xpos[geom].tolist(), free_address=_free_address(model, body),
+                    joint_types=[mj.mjtJoint(int(model.jnt_type[j])).name for j in joints])
+
+    return PlacementConflict(
+        "cannot resolve overlap with a constrained body",
+        evidence=dict(version=VERSION, engine=ENGINE, distance_m=distance, normal_z=normal_z,
+                      members=[member(first, g1), member(second, g2)],
+                      sampled_qpos=data.qpos.tolist(), rejected_qpos=scratch.qpos.tolist(),
+                      uncommitted_changes=len(changes)),
+    )
+
+
 def _free_address(model, body):
     import mujoco as mj
 
@@ -168,7 +200,7 @@ def clear_seeded_overlaps(model, data, *, stacks=(), on_surface=()):
             low_geom, high_geom = high_geom, low_geom
         addr = _free_address(model, upper)
         if addr is None or (lower and _free_address(model, lower) is None):
-            raise ValueError("cannot resolve overlap with a constrained body")
+            raise _conflict(model, data, scratch, pairs[pair], changes)
         patch_evidence = None
         if lower and 0 < abs(nz) < 0.7:
             patch_evidence = _support_patch(model, scratch, lower, upper, on_surface)

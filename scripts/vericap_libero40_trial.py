@@ -96,7 +96,52 @@ def _frame(adapter, writers):
         writer.append_data(np.ascontiguousarray(rgb[::-1]))
 
 
-def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, outage=0, author_options=None):
+FAULT_FRAMES = {
+    "short": 1, "occluded": 2, "sustained": 4, "release": 2,
+    "entrance": 0, "entrance_blocked": 0, "release_missing": None,
+    "opening_missing": None, "opening_short": 1, "persistent_depth": None,
+    "push_stall_late": 0, "push_non_retreatable_post_contact": 0,
+}
+
+
+def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, outage=0,
+            author_options=None, control_limit=None, subscription=None):
+    # Keep the registered reset horizon identical for paired layouts. Pass
+    # the tighter control allowance to the policy AND enforce it on the host.
+    limit = ep.max_steps if control_limit is None else control_limit
+    if type(limit) is not int or not 0 < limit <= ep.max_steps:
+        raise ValueError("invalid strategy control budget")
+    fault = outage if isinstance(outage, str) else None
+    if fault:
+        outage = FAULT_FRAMES[fault]
+    if fault in ("push_stall_late", "push_non_retreatable_post_contact") and (ep.init_mode != "seeded" or (planner or "").partition("+")[0] not in ("v5", "v5-agy-recovery")):
+        raise ValueError("controlled interruption requires seeded rule development")
+    if subscription is not None:
+        from vericap_astra_subscription import (
+            ACTOR,
+            CHANNEL,
+            AuthorAttemptError,
+            check_public_turn,
+            frame_png_bytes,
+            sha256_bytes,
+        )
+
+        if planner != "v5-astra" or author_options != ACTOR:
+            raise ValueError("invalid subscription planner")
+        author_options = dict(ACTOR, channel=CHANNEL)
+        public_view = None
+        next_turn = 0
+        awaiting_proposal = None
+
+        def persist(record):
+            event = dict(event="author_attempt", step=adapter.consumed_steps, **record)
+            log(events, event)
+            os.fsync(events.fileno())
+            with (folder / "author_attempts.jsonl").open("a", encoding="utf-8") as stream:
+                log(stream, event)
+                os.fsync(stream.fileno())
+
+        subscription.attempt_callback = persist
     parent, child = Pipe()
     if planner is None:
         entry = [str(HERE / "vericap_libero40_policy.py"), str(child.fileno()), str(index)]
@@ -107,7 +152,7 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
             str(child.fileno()),
             planner,
             obs.task_context.language,
-            str(ep.max_steps),
+            str(limit),
             json.dumps(author_options or {}),
         ]
     # No layout keys, filenames, experiment labels or private state on the wire.
@@ -137,6 +182,10 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
             "VERICAP_EXCHANGE_TIMEOUT_S",
             "VERICAP_GEMINI_MODEL",
             "VERICAP_AUTO_MODEL_EFFORT",
+            "VERICAP_AGY_LEDGER",
+            "VERICAP_AGY_QUOTA_CACHE",
+            "VERICAP_AGY_MAX_ATTEMPTS",
+            "VERICAP_HISTORICAL_LEDGERS",
             "VERICAP_ASTRA_MODEL",
             "VERICAP_ASTRA_BASE_URL",
             "GEMINI_API_KEY",
@@ -146,7 +195,9 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
         )
         if key in os.environ
     }
-    if (planner or "").partition("+")[0] in {"v5-codex", "v5-codex-recovery"}:
+    if subscription is not None:
+        environment = {k: v for k, v in environment.items() if not k.startswith("VERICAP_")}
+    if subscription is not None or (planner or "").partition("+")[0] in {"v5-codex", "v5-codex-recovery", "v5-agy", "v5-agy-recovery"}:
         for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ASTRA_API_KEY", "OPENAI_API_KEY"):
             environment.pop(key, None)
     proc = subprocess.Popen(
@@ -164,22 +215,28 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
     observations = set()
     masked = 0
     placed = released_again = False
-    fault = outage if isinstance(outage,str) else None
-    if fault:
-        outage = {
-            "short": 1, "occluded": 2, "sustained": 4, "release": 2,
-            "entrance": 0, "entrance_blocked": 0, "release_missing": None,
-            "opening_missing": None, "opening_short": 1,
-        }[fault]
+    push_segments = None
+    stall_at = None
+    stalled = False
+    robot = obs.robot_state
     try:
         parent.send(public_state(obs.robot_state))
         while True:
             command, *args = parent.recv()
             step = adapter.consumed_steps
             if command == "step":
+                if subscription is not None and (not next_turn or awaiting_proposal is not None):
+                    raise ValueError("control before verified subscription delivery")
                 target, grip = args
-                if step >= ep.max_steps or grip not in (0.0, 1.0):
+                if step >= limit or grip not in (0.0, 1.0):
                     raise ValueError("invalid control request")
+                if stall_at is not None and step >= stall_at:
+                    if not stalled:
+                        log(events, dict(event="fault_trigger",kind=fault,step=step,mode="joint_hold"))
+                        stalled = True
+                    # A registered host interlock holds the public joint position
+                    # until this leg ends. Journal the actual issued action.
+                    target = robot.joint_positions["primary"]
                 action = RobotAction(
                     {"primary": ArmCommand("joint_position", target, grip, "libero")}
                 )
@@ -187,7 +244,8 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
                 if not result.ok or result.terminated or result.truncated:
                     raise RuntimeError(f"step interrupted at {step}: {result.error}")
                 _frame(adapter, writers)
-                parent.send(public_state(result.robot_state))
+                robot = result.robot_state
+                parent.send(public_state(robot))
             elif command == "observe":
                 (name,) = args
                 if name not in CAMERA_NAMES:
@@ -220,29 +278,72 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
                     public_rgb = np.zeros_like(camera.rgb)
                 else:
                     public_rgb, public_depth = camera.rgb, camera.depth_m
-                if fault or (planner or "").startswith("v5-codex"):
+                if subscription is not None and name == "agentview":
+                    public_view = None if hidden or not np.any(public_depth > 0) else (step, public_rgb.copy())
+                if subscription is not None or fault or (planner or "").startswith(("v5-codex", "v5-agy")):
                     # An unchanged robot step can include a masked frame and a
                     # later valid reread. Preserve the actual order of delivery.
                     log(events, dict(event="public_frame", step=step, camera=name,
                                      masked=hidden, depth_pixels=int(np.count_nonzero(
                                          np.isfinite(public_depth) & (public_depth > 0)))))
                 parent.send((public_rgb, public_depth, camera.intrinsics, T))
+            elif command == "subscription" and subscription is not None:
+                request, digest = args
+                check_public_turn(request, instruction=obs.task_context.language, step=step,
+                                  limit=limit, expected_turn=next_turn)
+                if (public_view is None or public_view[0] != step or awaiting_proposal is not None
+                        or digest != sha256_bytes(frame_png_bytes(public_view[1]))):
+                    raise ValueError("missing current public image")
+                try:
+                    code, meta = subscription(request, public_view[1])
+                except AuthorAttemptError as exc:
+                    parent.send((False, {k: exc.attempt_record.get(k) for k in
+                                         ("attempt_id", "delivery_uncertain", "timed_out", "submitted")}))
+                    continue
+                next_turn += 1
+                awaiting_proposal = dict(event="proposal", step=step, **request, code=code, author_meta=meta)
+                parent.send((True, (code, meta)))
             elif command == "clearance":
                 # Independent simulated interlock, not contact ground truth.
-                denied = placed and (fault == "entrance_blocked" or (fault == "entrance" and not masked))
-                if denied and not masked:
+                retreat_denied = fault == "push_non_retreatable_post_contact" and stalled
+                denied = (placed and (fault == "entrance_blocked" or (fault == "entrance" and not masked))) or retreat_denied
+                if denied and (not masked or retreat_denied):
                     masked += 1
-                    log(events,dict(event="fault_trigger",kind=fault,step=step))
+                    log(
+                        events,
+                        dict(
+                            event="fault_trigger",
+                            kind="push_retreat_interlock" if retreat_denied else fault,
+                            step=step,
+                        ),
+                    )
                 log(events, dict(event="entry_interlock", step=step, clear=not denied))
                 parent.send(not denied)
             elif command == "event":
+                if subscription is not None:
+                    if args[0]["event"] in {"author_attempt", "public_frame"}:
+                        raise ValueError("policy cannot issue supervisor records")
+                    if args[0]["event"] == "proposal":
+                        if awaiting_proposal != args[0]:
+                            raise ValueError("policy modified delivery")
+                        awaiting_proposal = None
                 log(events, args[0])
+                if fault in ("push_stall_late", "push_non_retreatable_post_contact"):
+                    if args[0]["event"] == "plate_corridor" and push_segments is None:
+                        push_segments = len(args[0]["way"])
+                    elif args[0]["event"] == "move" and push_segments is not None:
+                        # One high approach, then all but the final push.
+                        push_segments -= 1
+                        if push_segments == 0:
+                            stall_at = step + 180
+                        elif push_segments < 0:
+                            stall_at = None
                 if placed and args[0]["event"]=="open":
                     released_again=True
                 if args[0].get("event") == "author_attempt":
                     with (folder / "author_attempts.jsonl").open("a", encoding="utf-8") as att_stream:
                         log(att_stream, args[0])
-                        if args[0].get("delivery_channel") == "codex_cli":
+                        if args[0].get("delivery_channel") in ("codex_cli", "agy_cli_auto"):
                             os.fsync(att_stream.fileno())
                 if args[0]["event"] == "relation":
                     rel_key = str(args[0].get("key", ""))
@@ -271,7 +372,8 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
 
 def reserve_reset(header, folder, ep, index, stage, layout_base, saved_index):
     """Saved slots are unique within a task. Development layouts use the original gate."""
-    if header["internal_timestep"] != ep.reset_ticks or header["seed"] != ep.seed:
+    if (type(header["internal_timestep"]) is not int or header["internal_timestep"] != ep.reset_ticks
+            or type(header["seed"]) is not int or header["seed"] != ep.seed):
         raise ValueError("unexpected reset timing or seed")
     selected = header["selected_init_state_index"]
     if ep.init_mode == "seeded":
@@ -281,6 +383,7 @@ def reserve_reset(header, folder, ep, index, stage, layout_base, saved_index):
         return
     if (
         ep.init_mode != "saved"
+        or type(selected) is not int
         or type(saved_index) is not int
         or saved_index not in SAVED_INDICES
         or selected != saved_index
@@ -301,6 +404,13 @@ def reserve_reset(header, folder, ep, index, stage, layout_base, saved_index):
             },
             receipt,
         )
+        receipt.flush()
+        os.fsync(receipt.fileno())
+    fd = os.open(directory, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def native(
@@ -316,6 +426,7 @@ def native(
     backend=LiberoAdapter,
     keyframes=False,
     identity_meta=None,
+    subscription=None,
 ):
     """Execute once. Existing native evidence is immutable, including failures."""
     start, cpu = time.monotonic(), time.process_time()
@@ -344,6 +455,14 @@ def native(
         req_payload["planner"] = planner
     if identity_meta:
         req_payload.update({k: v for k, v in identity_meta.items() if v is not None})
+    if ep.init_mode == "saved":
+        if (req_payload.get("episode") != ep.identity()
+                or req_payload.get("saved_index", saved_index) != saved_index):
+            raise ValueError("registered episode or saved index replaced")
+        req_payload["saved_index"] = saved_index
+    if subscription is not None:
+        req_payload["subscription"] = dict(ledger=str(subscription.ledger), registration=subscription.registration,
+                                           opportunity=subscription.opportunity)
     if options:
         if req_payload.get("author_settings", options) != options:
             raise ValueError("author settings differ from registration")
@@ -368,6 +487,10 @@ def native(
         stack.callback(adapter.close)
         obs = adapter.reset((ep.suite, ep.task_id), ep.seed)
         header = initial_state(adapter, ep)
+        if ep.init_mode == "saved" and (
+            not req_payload.get("instruction") or req_payload["instruction"] != obs.task_context.language
+        ):
+            raise ValueError("saved instruction differs from the registered BDDL")
         if req_payload.get("expected_initial") and initial_state_digest(header) != req_payload["expected_initial"]:
             raise ValueError("initial state differs from independent scene check")
         reserve_reset(header, folder, ep, index, stage, layout_base, saved_index)
@@ -394,7 +517,7 @@ def native(
         reset_s = time.monotonic() - start
         program, error, observed = _policy(
             adapter, obs, index, ep, folder, writers, events, planner=planner, outage=outage,
-            author_options=options,
+            author_options=options, control_limit=req_payload.get("prereg_budget_limit"), subscription=subscription,
         )
         steps = adapter.consumed_steps
     meta = dict(
@@ -454,6 +577,9 @@ def replay(folder, index, ep, stage, *, backend=None, declaration_scope=None, id
             or tick["internal_timestep"] != header["internal_timestep"] + step
         ):
             raise ValueError(f"native log discontinuity at {step}")
+    budget_limit = ep.max_steps if request.get("prereg_budget_limit") is None else request["prereg_budget_limit"]
+    if len(issued) > budget_limit:
+        raise ValueError("registered control budget exceeded")
     declaration = common_declaration(declaration_scope or ep.scope)
     adapter = (
         new_adapter(ep, replaying=True)
@@ -471,6 +597,14 @@ def replay(folder, index, ep, stage, *, backend=None, declaration_scope=None, id
         seed_reset(ep.seed)
         adapter.reset((ep.suite, ep.task_id), ep.seed)
         independent = initial_state(adapter, ep)
+        if ep.init_mode == "saved" and (
+                type(header["selected_init_state_index"]) is not int
+                or type(independent["selected_init_state_index"]) is not int
+                or independent["selected_init_state_index"] not in SAVED_INDICES
+                or independent["selected_init_state_index"] + 1 != ep.seed
+                or type(independent["seed"]) is not int or independent["seed"] != ep.seed
+                or independent["internal_timestep"] != ep.reset_ticks or independent["reset_ticks"] != ep.reset_ticks):
+            raise ValueError("invalid replay saved row or reset timing")
         if header["selected_init_state_index"] != independent["selected_init_state_index"]:
             raise ValueError("replay selected a different saved state")
         if header.get("placement") != independent.get("placement"):
@@ -501,6 +635,9 @@ def replay(folder, index, ep, stage, *, backend=None, declaration_scope=None, id
             wall_s=time.monotonic() - start,
             cpu_s=time.process_time() - cpu,
         )
+        if ep.init_mode == "saved":
+            score.update(saved_index=independent["selected_init_state_index"],
+                         replay_initial_state_sha256=initial_state_digest(independent))
         if identity_meta:
             for k in (
                 "batch",

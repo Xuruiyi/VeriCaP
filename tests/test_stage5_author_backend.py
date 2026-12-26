@@ -45,19 +45,22 @@ def test_development_and_qualification_author_settings(monkeypatch, tmp_path):
     monkeypatch.setenv("VERICAP_ASTRA_MODEL", "old-model")
     agy = create_author_backend("v5-agy")
     cmd = agy.build_command(tmp_path)
-    assert cmd[cmd.index("--model") + 1] == "gemini-4-neon"
-    assert cmd[cmd.index("--effort") + 1] == "medium"
+    assert cmd[cmd.index("--model") + 1] == "gemini-helium-high"
+    assert "--effort" not in cmd
+    assert "--log-file" in cmd
     assert registration(["single"], 1, 1, "v5-agy+no-recovery")["author_settings"] == {
-        "model": "gemini-4-neon", "effort": "medium",
+        "model": "gemini-helium", "effort": "high",
     }
     assert "author_settings" not in registration(["single"], 1, 1, "v5")
     dev = registration(["single"], 1, 1, "v5-astra")["author_settings"]
-    assert dev == {"model": "gpt-6.3-astra", "reasoning_effort": "medium"}
-    assert create_author_backend("v5-astra").reasoning_effort == "medium"
-    for settings, effort in [(dev, "medium"), (author_settings("v5-astra", qualification=True), "high")]:
+    assert dev == {"model": "gpt-6.3-astra", "reasoning_effort": "high"}
+    for planner in ("v5-codex", "v5-codex-recovery", "v5-codex+no-recovery"):
+        assert registration(["single"], 1, 1, planner)["author_settings"] == dev
+    assert create_author_backend("v5-astra").reasoning_effort == "high"
+    for settings in (dev, author_settings("v5-astra", qualification=True)):
         backend = create_author_backend(dict(kind="v5-astra", **settings))
         payload = backend.build_payload(_dummy_request("Open the drawer"), b"")
-        assert payload["model"] == "gpt-6.3-astra" and payload["reasoning"]["effort"] == effort
+        assert payload["model"] == "gpt-6.3-astra" and payload["reasoning"]["effort"] == "high"
     for planner in ("v5-agy", "v5", "v5-astra=wrong", "v5-gemini"):
         with pytest.raises(ValueError, match="qualification"):
             author_settings(planner, qualification=True)
@@ -158,7 +161,7 @@ def test_gemini_and_astra_payload_decoupling_and_raw_output_preservation():
 
     agy = AgyCLIBackend(model="gemini-4-neon")
     cmd = agy.build_command(Path("/tmp/fake"))
-    assert "agy" in cmd and "--no-server" in cmd and "--new-project" in cmd and "gemini-4-neon" in cmd
+    assert "agy" in cmd and "--no-server" in cmd and "--new-project" in cmd and "gemini-4-neon-high" in cmd
     assert "--output-format" in cmd and "stream-json" in cmd and "--sandbox" in cmd
     assert agy.delivery_channel == "agy_cli_auto"
     assert agy.isolation == "per_episode_sandbox_plus_pretooluse_allowlist"
@@ -326,11 +329,11 @@ def test_r4_e1_presubmit_attempt_logging_sanitization_and_missing_audit_rejectio
     raw_err = (
         "Authorization: Bearer ya29.secret_oauth_token_12345 "
         "api_key=AIzaSyDummyKey1234567890123456789 "
-        "at /home/alice/CaP-Workspace/secret.json and /tmp/vericap-agy-abcd1234/request.json"
+        "at /home/xzh/CaP-Workspace/secret.json and /tmp/vericap-agy-abcd1234/request.json"
     )
     safe = sanitize_diagnostic(raw_err)
     assert "ya29." not in safe and "AIzaSy" not in safe
-    assert "/home/alice" not in safe and "/tmp/vericap-agy-" not in safe
+    assert "/home/xzh" not in safe and "/tmp/vericap-agy-" not in safe
     assert "<REDACTED>" in safe and "<HOME>" in safe and "<TMP_WORKDIR>" in safe
 
     req = _dummy_request("Turn on the stove")
@@ -357,6 +360,11 @@ def test_r4_e1_presubmit_attempt_logging_sanitization_and_missing_audit_rejectio
 
     def ok_handler(cmd, cwd):
         wd = Path(cwd)
+        if "--log-file" in cmd:
+            Path(cmd[cmd.index("--log-file") + 1]).write_text(
+                'model_config_manager.go:410] Propagating selected model override to backend: label="Gemini 4 Neon (Low)"\n',
+                encoding="utf-8",
+            )
         # Verify queued & started attempts were ALREADY persisted BEFORE subprocess executed!
         pre_lines = [json.loads(ln) for ln in log_ok.read_text(encoding="utf-8").splitlines() if ln.strip()]
         assert [r["phase"] for r in pre_lines] == ["queued", "started"]
@@ -368,7 +376,7 @@ def test_r4_e1_presubmit_attempt_logging_sanitization_and_missing_audit_rejectio
             encoding="utf-8",
         )
         stdout = "\n".join([
-            json.dumps({"event": "init", "init": {"model": "gemini-4-neon", "tools": ["read_file"]}, "conversation_id": "conv-ok"}),
+            json.dumps({"event": "init", "init": {"model": "gemini-4-neon", "effort": "low", "tools": ["read_file"]}, "conversation_id": "conv-ok"}),
             json.dumps({"event": "step_update", "step_update": {"step_index": 1, "step_type": "tool", "tool_name": "read_file", "tool_info": {"parameters": {"Path": str(wd / "request.json")}}}}),
             json.dumps({"event": "step_update", "step_update": {"step_index": 2, "step_type": "tool", "tool_name": "read_file", "tool_info": {"parameters": {"Path": str(wd / "view.png")}}}}),
             json.dumps({"event": "result", "result": {"response": 'turn_on("stove")', "conversation_id": "conv-ok", "status": "ok", "usage": {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110}}}),
@@ -396,7 +404,7 @@ def test_r4_e1_presubmit_attempt_logging_sanitization_and_missing_audit_rejectio
     def missing_hook_handler(cmd, cwd):
         wd = Path(cwd)
         stdout = "\n".join([
-            json.dumps({"event": "init", "init": {"model": "gemini-4-neon", "tools": ["read_file"]}}),
+            json.dumps({"event": "init", "init": {"model": "gemini-4-neon", "effort": "low", "tools": ["read_file"]}}),
             json.dumps({"event": "step_update", "step_update": {"step_index": 1, "step_type": "tool", "tool_name": "read_file", "tool_info": {"parameters": {"Path": str(wd / "request.json")}}}}),
             json.dumps({"event": "result", "result": {"response": 'turn_on("stove")', "usage": {"input_tokens": 90, "output_tokens": 8}}}),
         ])
@@ -431,7 +439,7 @@ def test_r4_e1_presubmit_attempt_logging_sanitization_and_missing_audit_rejectio
             cmd,
             1,
             stdout="",
-            stderr="HTTP 429 RESOURCE_EXHAUSTED Authorization: Bearer ya29.SECRET_TOKEN /home/alice/private",
+            stderr="HTTP 429 RESOURCE_EXHAUSTED Authorization: Bearer ya29.SECRET_TOKEN /home/xzh/private",
         )
 
     monkeypatch.setattr(subprocess, "run", make_fake_run(rl_handler))
@@ -452,7 +460,7 @@ def test_r4_e1_presubmit_attempt_logging_sanitization_and_missing_audit_rejectio
     assert fin["status"] == "rate_limited" and fin["rate_limited"] is True
     assert fin["delivery_uncertain"] is True and fin["usage_unknown"] is True
     assert "ya29.SECRET_TOKEN" not in fin["sanitized_error"]
-    assert "/home/alice" not in fin["sanitized_error"]
+    assert "/home/xzh" not in fin["sanitized_error"]
     assert any(n == "author_error" and kw["rate_limited"] is True for n, kw in events)
 
     # 5. Timeout -> persists queued/started/finished(timed_out), raises AuthorTimeoutError, solve_v5 stops after 1 attempt!
@@ -496,13 +504,18 @@ def test_r4_e1_presubmit_attempt_logging_sanitization_and_missing_audit_rejectio
                 overlap_detected = True
         try:
             _time.sleep(0.15)
+            if "--log-file" in cmd:
+                Path(cmd[cmd.index("--log-file") + 1]).write_text(
+                    'model_config_manager.go:410] Propagating selected model override to backend: label="Gemini 4 Neon (Low)"\n',
+                    encoding="utf-8",
+                )
             audit = wd / ".hook_audit.jsonl"
             audit.write_text(
                 json.dumps({"decision": "allow", "tool_name": "read_file", "raw_path": "request.json", "resolved_path": str((wd / "request.json").resolve()), "external": False}) + "\n",
                 encoding="utf-8",
             )
             stdout = "\n".join([
-                json.dumps({"event": "init", "init": {"model": "gemini-4-neon", "tools": ["read_file"]}}),
+                json.dumps({"event": "init", "init": {"model": "gemini-4-neon", "effort": "low", "tools": ["read_file"]}}),
                 json.dumps({"event": "step_update", "step_update": {"step_index": 1, "step_type": "tool", "tool_name": "read_file", "tool_info": {"parameters": {"Path": str(wd / "request.json")}}}}),
                 json.dumps({"event": "result", "result": {"response": 'turn_on("stove")', "usage": {"input_tokens": 50, "output_tokens": 5}}}),
             ])
@@ -514,13 +527,18 @@ def test_r4_e1_presubmit_attempt_logging_sanitization_and_missing_audit_rejectio
     monkeypatch.setattr(subprocess, "run", make_fake_run(slow_handler))
     waits: list[float] = []
 
-    def worker_call():
-        b = AgyCLIBackend(model="gemini-4-neon", effort="low", lock_path=lock_f)
+    def worker_call(idx):
+        b = AgyCLIBackend(
+            model="gemini-4-neon",
+            effort="low",
+            attempt_log_path=tmp_path / f"slow_{idx}.jsonl",
+            lock_path=lock_f,
+        )
         r = b.generate(req, frame)
         waits.append(r.metadata["lock_wait_s"])
 
-    t1 = threading.Thread(target=worker_call)
-    t2 = threading.Thread(target=worker_call)
+    t1 = threading.Thread(target=worker_call, args=(1,))
+    t2 = threading.Thread(target=worker_call, args=(2,))
     t1.start()
     t2.start()
     t1.join(timeout=10)

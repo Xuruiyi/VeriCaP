@@ -103,7 +103,7 @@ def cook(bot, scene, index):
     pots = scene.pots()
     if len(pots) != (2 if index == 6 else 1):
         raise Unresolved("pot count")
-    offsets = ((-0.041, -0.008), (0.041, 0.008)) if len(pots) == 2 else ((0.0, 0.0),)
+    offsets = ((-0.044, -0.024), (0.044, 0.024)) if len(pots) == 2 else ((0.0, 0.0),)
     for pot, offset in zip(pots, offsets, strict=True):
         kettle(bot, pot, stove.burner + [*offset, 0.0], scene.table)
 

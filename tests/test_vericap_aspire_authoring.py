@@ -10,7 +10,6 @@ from time import monotonic
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = Path(os.environ.get("CAP_HARNESS_INSTALL_ROOT", ROOT)).resolve()
 ARCHIVE = INSTALL / "validation-artifacts/vericap-framework-aspire-20261211/aspire"
@@ -230,6 +229,7 @@ def test_author_first_launch_failure_and_resume_counted_once(modules, tmp_path, 
 
     monkeypatch.setattr(author, "run_author", fail_launch)
     first = author.author(packet, output, None)
+    assert (first["model"], first["effort"]) == ("gpt-6.3-astra", "high")
     assert first["status"] == "technical_missing" and first["reason"] == "author_launch_error"
     assert first["process_started"] is False and first["usage"] is None
     assert (output / "started.json").is_file()
@@ -239,7 +239,7 @@ def test_author_first_launch_failure_and_resume_counted_once(modules, tmp_path, 
     interrupted.mkdir(parents=True)
     compare.save(interrupted / "started.json", {"model": author.MODEL, "started_utc": compare.now()})
     resumed = author.author(packet, interrupted, None)
-    assert resumed["reason"] == "author_interrupted"
+    assert resumed["reason"] == "author_interrupted" and resumed["effort"] is None
     assert len(attempted) == 1
     cost = compare.TimeLedger(tmp_path).cost()
     assert cost["counts"]["author"] == 2

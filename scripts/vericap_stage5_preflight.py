@@ -1,9 +1,11 @@
 """Independent, seeded-only admission of Stage 5 development layouts."""
 
 from concurrent.futures import ProcessPoolExecutor
+import hashlib
 from itertools import repeat
 import json
 import math
+import os
 import re
 import time
 
@@ -14,7 +16,7 @@ from vericap_aspire_worker import Episode, initial_state, seed_reset
 from vericap_program_pilot import development_backend, development_lane
 
 from cap_harness.artifacts import atomic_json
-from cap_harness.libero.seeded_placement import horizontal_base
+from cap_harness.libero.seeded_placement import PlacementConflict, horizontal_base
 from cap_harness.validation.evaluators.bddl_declarations import parse_bddl_text
 from cap_harness.validation.evaluators.common_declarations import common_declaration
 from cap_harness.validation.evaluators.common_physics import physics_env
@@ -27,7 +29,48 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def _table_loads(model, data):
+def workspace_sampling(env, state, addresses):
+    """Record the sampler frame on the evaluator side, without changing any admission rule."""
+    raw = (state.get("placement") or {}).get("sampled_qpos")
+    initializer = getattr(env, "placement_initializer", None)
+    if raw is None or initializer is None:
+        return []
+    records = []
+    for name, sampler in getattr(initializer, "samplers", {}).items():
+        options = getattr(initializer, "sample_args", {}).get(name) or {}
+        if options.get("reference") is not None:
+            continue
+        number = getattr(sampler, "idx", None)
+        if not isinstance(number, (int, np.integer)) or isinstance(number, bool):
+            continue
+        ranges = [getattr(sampler, axis, ()) for axis in ("x_ranges", "y_ranges")]
+        if any(axis is None or not 0 <= number < len(axis) for axis in ranges):
+            continue
+        box = np.asarray([axis[number] for axis in ranges], float)
+        origin = np.asarray(getattr(sampler, "reference_pos", None), float)
+        if box.shape != (2, 2) or origin.shape != (3,) or not np.isfinite(np.r_[box.ravel(), origin]).all():
+            continue
+        for obj in getattr(sampler, "mujoco_objects", ()):
+            key = obj.name
+            if key not in addresses:
+                continue
+            address = int(addresses[key])
+            pos = np.asarray(raw[address:address+2], float)
+            inset = bool(sampler.ensure_object_boundary_in_range)
+            radius = float(obj.horizontal_radius)
+            if pos.shape != (2,) or not np.isfinite(np.r_[pos, radius]).all():
+                continue
+            effective = box + (np.array([radius, -radius]) if inset else 0.)
+            records.append(dict(instance=key, sampler=type(sampler).__name__, qpos_index=address,
+                                reference_xyz=origin.tolist(), range_index=int(number),
+                                ranges_xy=box.tolist(), sampled_world_xy=pos.tolist(),
+                                sampled_local_xy=(pos-origin[:2]).tolist(), radius_m=radius,
+                                boundary_inset=inset, effective_ranges_xy=effective.tolist(),
+                                inverted=bool(np.any(effective[:,0] > effective[:,1]))))
+    return records
+
+
+def _table_loads(model, data, *, surfaces=None):
     import mujoco
 
     result = {}
@@ -39,7 +82,8 @@ def _table_loads(model, data):
         ):
             if model.body_weldid[support] != 0 or model.body_mass[body] <= 0:
                 continue
-            if not horizontal_base(model, geom):
+            if (not horizontal_base(model, geom)
+                    and model.body(support).name not in {"study_table", "kitchen_table"}):
                 continue
             if direction * c.frame[2] < 0.7:
                 continue
@@ -48,14 +92,20 @@ def _table_loads(model, data):
             load = direction * (c.frame.reshape(3, 3)[:, 2] @ f[:3])
             name = model.body(body).name
             weight = model.body_subtreemass[body] * np.linalg.norm(model.opt.gravity)
-            result[name] = result.get(name, 0.0) + float(load / weight)
+            fraction = float(load / weight)
+            result[name] = result.get(name, 0.0) + fraction
+            if surfaces is not None:
+                key = model.body(support).name
+                row = surfaces.setdefault(name, {})
+                row[key] = row.get(key, 0.) + fraction
     return result
 
 
 def inspect_free_bodies(env, header, initial):
     """Require stationary free bodies and independent support for corrected table placements."""
     m, d = env.sim.model._model, env.sim.data._data
-    loads = _table_loads(m, d)
+    surfaces = {}
+    loads = _table_loads(m, d, surfaces=surfaces)
     placement = header["placement"]
     corrections = placement["changes"]
     history = np.asarray(placement["reset_qpos"], float)
@@ -105,6 +155,7 @@ def inspect_free_bodies(env, header, initial):
                 stationary=settled,
                 table_required=required,
                 table_fraction=support,
+                table_loads=surfaces.get(body, {}),
                 valid=bool(settled and (not required or support >= 0.5)),
             )
         )
@@ -113,7 +164,32 @@ def inspect_free_bodies(env, header, initial):
     return records
 
 
-def reference_evidence(env, positions, text, subject, initial):
+def _pot_sides(text):
+    matches = list(re.finditer(r"\b(left|right)(?:most)?\s+(?:moka|coffee)\s+pot\b", text.lower()))
+    sides = [m.group(1) for m in matches]
+    if len(matches) > 1 and (len(matches) != 2 or len(set(sides)) != 2
+            or not re.search(r"\bthen\b", text[matches[0].end():matches[1].start()].lower())):
+        raise ValueError("ambiguous side-qualified pots")
+    return sides
+
+
+def _pot_reference(positions, subject, side):
+    peers = {k: np.asarray(v, float) for k, v in positions.items() if re.fullmatch(r"moka_pot_\d+", k)}
+    if (len(peers) != 2 or subject not in peers
+            or any(p.ndim != 1 or p.size < 2 or not np.isfinite(p).all() for p in peers.values())):
+        return dict(valid=False, reason="incomplete_pot_pair")
+    left, right = sorted(peers, key=lambda k: peers[k][1])
+    gap = float(peers[right][1] - peers[left][1])
+    selected = left if side == "left" else right
+    return dict(valid=gap >= .035 and selected == subject, predicate=side,
+                y_gap_m=gap, matches=[selected] if gap >= .035 else [], peers=[left, right])
+
+
+def reference_evidence(env, positions, text, subject, initial, *, subjects=None):
+    if sides := _pot_sides(text):
+        if len(sides)>1 and (subjects is None or len(set(subjects))!=2 or subject not in subjects):
+            return dict(valid=False, reason="incomplete_ordered_pair")
+        return _pot_reference(positions, subject, sides[subjects.index(subject) if len(sides)>1 else 0])
     if not subject:
         return dict(valid=True, predicate=None)
     spatial = spatial_precondition(text, positions, subject)
@@ -182,12 +258,28 @@ def panel_inventory(body_names, text, decl):
     """Derive physical roles from instance names, including fixed receiver bodies."""
     receivers = {v for k, v in decl["roles"].items() if k.startswith("receiver")}
     receivers.update(s["body"] for s in decl["support"] if s.get("body"))
-    surfaces = receivers & {"table", "living_room_table", "main_table", "floor"}
+    surfaces = receivers & {"table", "living_room_table", "main_table", "floor", "study_table", "kitchen_table"}
     instances = {name.removesuffix("_main") for name in body_names
                  if name and name.endswith("_main")}
     anchors = set()
+    if sides := _pot_sides(text):
+        pots = {n for n in instances if re.fullmatch(r"moka_pot_\d+", n)}
+        targets = [s["item"] for s in decl["support"]]
+        if (len(pots)!=2 or len(targets)!=len(sides) or len(set(targets))!=len(targets)
+                or not set(targets)<=pots):
+            raise ValueError("selected pots need two distinct visible instances and bound placements")
+        if len(sides)==1 and not any(p.get("object") in pots-{targets[0]}
+                                    for p in decl.get("protect", {}).values()):
+            raise ValueError("missing protection for the other pot")
+        if len(sides)==2:
+            actual = [p[1] for p in decl["native_goal"] if p[0]=="on"]
+            if (actual != targets or "stove_on" not in decl["protect"]
+                    or any("placed_"+name not in decl["protect"] for name in targets)):
+                raise ValueError("missing ordered pot support or continuous protection")
+        anchors.update(pots)
+    terms = re.sub(r"\bcooktop\b", "stove", text.lower())
     for term in ("plate", "ramekin", "cookies", "stove", "cabinet", "caddy", "rack", "wine bottle", "microwave"):
-        if not re.search(rf"\b{term}s?\b", text.lower()):
+        if not re.search(rf"\b{term}s?\b", terms):
             continue
         label = term.replace(" ", "_")
         matches = {name for name in instances if re.search(rf"(?:^|_){label}_\d+$", name)}
@@ -199,6 +291,23 @@ def panel_inventory(body_names, text, decl):
                 support_surface_only=sorted(surfaces))
 
 
+def _panel_support_valid(text, decl, anchors, bodies):
+    # These transfers start on a worktop. Visibility of a named table mesh
+    # cannot establish that the item is independently supported.
+    required = {s["item"]: s["body"] for s in decl["support"] if s.get("body") in ("study_table", "kitchen_table")}
+    if _pot_sides(text):
+        required.update({k: "kitchen_table" for k in anchors if re.fullmatch(r"moka_pot_\d+", k)})
+    records = {b["instance"]: b for b in bodies}
+    for name, surface in required.items():
+        loads = records.get(name, {}).get("table_loads", {})
+        # The kitchen model names the static body "table" and the BDDL
+        # names the workspace "kitchen_table". A floor contact cannot qualify.
+        candidates = ("table", "kitchen_table") if surface == "kitchen_table" else (surface,)
+        if not any(np.isfinite(f := loads.get(k, 0.)) and f >= .5 for k in candidates):
+            return False
+    return True
+
+
 def panel_references(env, positions, text, decl, initial, ep, camera):
     """Record all required identities privately, including both sides of a placement."""
     items = [spec["item"] for spec in decl["support"]]
@@ -208,7 +317,7 @@ def panel_references(env, positions, text, decl, initial, ep, camera):
     visibility = initial_visibility(env, ep, {"released": inventory["required"]}, camera)
     subjects = []
     for name in items:
-        evidence = reference_evidence(env, positions, text, name, initial)
+        evidence = reference_evidence(env, positions, text, name, initial, subjects=items)
         subjects.append(dict(instance=name, evidence=evidence))
     plates = sorted(k for k in inventory["receivers"] if k.startswith("plate_"))
     if len(plates) == 2:
@@ -221,9 +330,17 @@ def panel_references(env, positions, text, decl, initial, ep, camera):
                 and bool(visibility) and all(r["pixels"] > 0 for r in visibility))
 
 
+def _initial_panel(plan):
+    stage = plan.get("stage")
+    if isinstance(stage, str) and stage.startswith("5-initial") and stage != "5-initial":
+        raise ValueError("use stage 5-initial for panel reference checks")
+    return stage in ("5-initial", "5-selection", "5-ordered-regression") or plan.get("channel") == "codex_subscription"
+
+
 def reset_check(folder, plan, row):
     import mujoco
 
+    panel = _initial_panel(plan)
     start = time.monotonic()
     ep = Episode(**row["episode"])
     if (
@@ -263,9 +380,11 @@ def reset_check(folder, plan, row):
         expected = (v or row).get("instruction") or text
         depth = int((np.isfinite(camera.depth_m) & (camera.depth_m > 0)).sum())
         env = physics_env(sim)
-        positions = {k: state["qpos"][i : i + 3] for k, i in free_joints(env.sim.model).items()}
+        addresses = free_joints(env.sim.model)
+        positions = {k: state["qpos"][i : i + 3] for k, i in addresses.items()}
         subject = (decl["support"] or [{}])[0].get("item")
-        spatial = reference_evidence(env, positions, text, subject, initial)
+        spatial = reference_evidence(env, positions, text, subject, initial,
+                                     subjects=[s["item"] for s in decl["support"]])
         bodies = inspect_free_bodies(env, state, initial)
         checks = dict(
             reference=spatial["valid"],
@@ -282,8 +401,12 @@ def reset_check(folder, plan, row):
             checks["visibility"] = bool(extra["visible"]) and all(
                 v["pixels"] > 0 for v in extra["visible"]
             )
-        if plan.get("stage") == "5-initial":
+        if panel:
+            extra["workspace_sampling"] = workspace_sampling(env, state, addresses)
             refs = panel_references(env, positions, text, decl, initial, ep, camera)
+            refs["valid"] &= _panel_support_valid(text, decl, refs["anchors"], bodies)
+            for point in refs["positions"]:
+                point["qpos_index"] = int(addresses[point["instance"]])
             extra["panel_references"] = refs
             checks["panel_references"] = refs["valid"]
         record = dict(
@@ -308,11 +431,13 @@ def reset_check(folder, plan, row):
         sim.close()
 
 
-def check_group(folder, plan):
+def check_group(folder, plan, *, persist=True, lane=None):
     """Bind each planned episode to a reset. Retain rejected cases before controls."""
     if not 1 <= plan["jobs"] <= 8:
         raise ValueError("invalid preflight parallelism")
-    atomic_json(folder / "design.json", plan)
+    _initial_panel(plan)
+    if persist:
+        atomic_json(folder / "design.json", plan)
     groups = {}
     for row in plan["rows"]:
         key = json.dumps(
@@ -320,7 +445,7 @@ def check_group(folder, plan):
         )
         groups.setdefault(key, []).append(row)
     unique = [g[0] for g in groups.values()]
-    with development_lane(), ProcessPoolExecutor(min(plan["jobs"], len(unique))) as pool:
+    with development_lane(inherited=lane), ProcessPoolExecutor(min(plan["jobs"], len(unique))) as pool:
         results = list(pool.map(_attempt_reset, repeat(folder), repeat(plan), unique))
     summary = []
     for group, record in zip(groups.values(), results, strict=True):
@@ -345,7 +470,8 @@ def check_group(folder, plan):
                 placement=record["state"].get("placement"),
             )
         )
-    atomic_json(folder / "preflight.json", summary)
+    if persist:
+        atomic_json(folder / "preflight.json", summary)
     return summary
 
 
@@ -361,6 +487,15 @@ def _attempt_reset(folder, plan, row):
         )
         path = folder / "check" / row["case"] / f"{row['slot']:04d}"
         path.mkdir(parents=True, exist_ok=True)
+        if isinstance(exc, PlacementConflict) and exc.evidence:
+            # Only the independent preflight side retains raw rejected coordinates.
+            evidence = json.dumps(exc.evidence, allow_nan=False, sort_keys=True).encode() + b"\n"
+            target = path / "placement-conflict.json"
+            with os.fdopen(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+                stream.write(evidence)
+                stream.flush()
+                os.fsync(stream.fileno())
+            failure["placement_conflict_sha256"] = hashlib.sha256(evidence).hexdigest()
         atomic_json(path / "rejected.json", failure)
         return failure
 
@@ -374,15 +509,30 @@ def verify_reset(folder, plan, row):
     state = receipt["state"]
     text = row.get("variant_v5", row).get("instruction")
     checks = {"reference", "not_yet_solved", "instruction", "depth", "procedural", "finite", "bodies"}
-    if plan.get("stage") == "5-initial":
+    if _initial_panel(plan):
         checks.add("panel_references")
-        refs = receipt["panel_references"]
+        refs = receipt.get("panel_references")
+        if not refs or not refs.get("positions"):
+            raise ValueError("missing panel reference")
+        points = refs["positions"]
+        if ([p["instance"] for p in points] != [b["instance"] for b in receipt["free_bodies"]]
+                or len({p["qpos_index"] for p in points}) != len(points)
+                or any(type(i := p["qpos_index"]) is not int or i < 9 or i+7 > len(state["qpos"])
+                       or state["qpos"][i:i+3] != p["xyz"] for p in points)):
+            raise ValueError("inconsistent panel position")
         if v := row.get("variant_v5"):
             decl = read(folder / "dev-declarations.json")["declarations"][v["declaration_scope"]]
         else:
             decl = common_declaration(Episode(**row["episode"]).scope)
         inventory = panel_inventory(refs["bodies"], receipt["instruction"], decl)
+        if sides := _pot_sides(receipt["instruction"]):
+            poses = {p["instance"]: p["xyz"] for p in points}
+            evidence = [_pot_reference(poses, spec["item"], side)
+                        for spec,side in zip(decl["support"],sides,strict=True)]
+            if not all(e["valid"] for e in evidence) or [s["evidence"] for s in refs["subjects"]] != evidence:
+                raise ValueError("inconsistent selected pot reference")
         if (refs["valid"] is not True or not refs["visibility"]
+                or not _panel_support_valid(receipt["instruction"], decl, inventory["anchors"], receipt["free_bodies"])
                 or any(refs[k] != val for k, val in inventory.items())
                 or [v["instance"] for v in refs["visibility"]] != inventory["required"]
                 or [s["instance"] for s in refs["subjects"]] != [s["item"] for s in decl["support"]]

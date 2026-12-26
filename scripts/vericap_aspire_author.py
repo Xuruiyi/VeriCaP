@@ -19,7 +19,7 @@ from threading import Thread
 from time import monotonic
 
 MODEL = "gpt-6.3-astra"
-EFFORT = "medium"
+EFFORT = "high"
 WALL_LIMIT = 270
 STATIC_REQUEST_BYTES = 262_144
 AUTHOR_PROTOCOL_V1 = "public-evidence-v1"
@@ -313,7 +313,7 @@ def author_once(packet, output, auth_file, entries, static_check, author_protoco
         state = read(marker)
         if state.get("author_protocol", AUTHOR_PROTOCOL_V1) != author_protocol:
             raise ValueError("author attempt belongs to a different protocol")
-        state.setdefault("effort", state.get("reasoning_effort", EFFORT))
+        state.setdefault("effort", state.get("reasoning_effort"))
         state.setdefault("reason", "author_interrupted" if state.get("returncode") is None else None)
     else:
         state = {"model": MODEL, "effort": EFFORT, "wall_limit_s": WALL_LIMIT, "returncode": None,

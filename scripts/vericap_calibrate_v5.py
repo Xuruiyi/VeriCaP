@@ -53,7 +53,7 @@ def write(file: Path, data):
 class MuJoCoBench:
     """Self-built non-evaluation MuJoCo scene for single-arm pick-place or dual-arm handover."""
 
-    def __init__(self, kind: str, *, start=None):
+    def __init__(self, kind: str, *, start=None, visual_target=None):
         import mujoco
         from robosuite.controllers import load_controller_config
         from robosuite.environments.manipulation.manipulation_env import ManipulationEnv
@@ -71,7 +71,20 @@ class MuJoCoBench:
             def _load_model(self):
                 super()._load_model()
                 arena = TableArena()
-                arena.set_camera(camera_name="bench", pos=[0, -0.14, 1.58], quat=[1, 0, 0, 0])
+                if visual_target is None:
+                    arena.set_camera(camera_name="bench", pos=[0, -0.14, 1.58], quat=[1, 0, 0, 0])
+                else:
+                    arena.set_camera(camera_name="bench", pos=[.016, -.178, 1.56], quat=[1, 0, 0, 0],
+                                     camera_attribs={"fovy": "49"})
+                if visual_target is not None:
+                    from xml.etree.ElementTree import SubElement
+
+                    SubElement(
+                        arena.worldbody, "geom", name="transfer_marker", type="box",
+                        pos=f"{visual_target[0]} {visual_target[1]} 0.802",
+                        size="0.048 0.048 0.002", group="1", rgba="0.05 0.25 0.96 1",
+                        contype="0", conaffinity="0",
+                    )
                 self.block = BoxObject(
                     name="probe",
                     size=half_size,
@@ -156,15 +169,15 @@ class MuJoCoBench:
         robot = self.env.robots[i]
         return opening(robot, self.d.qpos[robot._ref_gripper_joint_pos_indexes])
 
-    def observe(self):
+    def observe(self, camera="bench"):
         from cap_harness.robosuite.adapter import _metric_depth
 
         sim = self.sim
-        rgb, depth = sim.render(320, 320, camera_name="bench", depth=True)
+        rgb, depth = sim.render(320, 320, camera_name=camera, depth=True)
         T = np.eye(4)
-        T[:3, :3] = sim.data.get_camera_xmat("bench").reshape(3, 3) @ np.diag([1, -1, -1])
-        T[:3, 3] = sim.data.get_camera_xpos("bench") - self.origin
-        f = 160 / np.tan(np.deg2rad(sim.model.cam_fovy[sim.model.camera_name2id("bench")]) / 2)
+        T[:3, :3] = sim.data.get_camera_xmat(camera).reshape(3, 3) @ np.diag([1, -1, -1])
+        T[:3, 3] = sim.data.get_camera_xpos(camera) - self.origin
+        f = 160 / np.tan(np.deg2rad(sim.model.cam_fovy[sim.model.camera_name2id(camera)]) / 2)
         return (
             rgb[::-1],
             _metric_depth(sim, depth[::-1]),
@@ -233,7 +246,7 @@ class MuJoCoBench:
 class PhysXBench:
     """Self-built non-evaluation ManiSkill 3 (SAPIEN/CPU PhysX) pick-place scene."""
 
-    def __init__(self, *, half_size=.025, start=None):
+    def __init__(self, *, half_size=.025, start=None, visual_target=None):
         start_pos = CUBE if start is None else np.asarray(start, float)
         from mani_skill.agents.controllers.utils.kinematics import Kinematics
         from mani_skill.envs.tasks.empty_env import EmptyEnv
@@ -246,6 +259,10 @@ class PhysXBench:
         class Bench(EmptyEnv):
             @property
             def _default_sensor_configs(self):
+                if visual_target is not None:
+                    xy = [.516, -.118]
+                    pose = sapien_utils.look_at([*xy, .78], [*xy, 0.], up=[0., 1., 0.])
+                    return [CameraConfig("bench", pose, 320, 320, np.deg2rad(49.), .01, 5.)]
                 pose = sapien_utils.look_at(
                     [0.5, -0.14, 0.78], [0.50, -0.14, 0.0], up=[0.0, 1.0, 0.0]
                 )
@@ -260,6 +277,12 @@ class PhysXBench:
                     "probe",
                     initial_pose=sapien.Pose(start_pos + [0.5, 0.0, half_size - start_pos[2]]),
                 )
+                if visual_target is not None:
+                    self.transfer_marker = actors.build_box(
+                        self.scene, [.048, .048, .002], [.05, .22, .97, 1.],
+                        "transfer_marker", body_type="static", add_collision=False,
+                        initial_pose=sapien.Pose([visual_target[0] + .5, visual_target[1], .002]),
+                    )
 
             def _initialize_episode(self, env_idx, options):
                 self.agent.reset(self.agent.keyframes["rest"].qpos)
@@ -365,6 +388,7 @@ def run_trial(path: Path, kind: str, replay: bool) -> None:
         task="dual_arm_handover" if dual else "pick_transport_release_retreat",
         backend="ManiSkill3/SAPIEN/PhysX_CPU+Vulkan" if kind == "PhysX" else "Robosuite/MuJoCo_CPU+OSMesa",
         replay=replay,
+        pid=os.getpid(),
         specs=[asdict(s) for s in bench.specs],
         jaw=bench.offsets,
     )
@@ -448,11 +472,13 @@ def run_trial(path: Path, kind: str, replay: bool) -> None:
                     and not bench.grasp(0)
                 )
             meta["final_replay_check"] = final_ok
+            meta["pid_isolated"] = meta["pid"] != native.get("pid") if "pid" in native else None
             meta["passed"] = bool(
                 native["passed"]
                 and native["jaw"] == meta["jaw"]
                 and meta["reset_error"] <= LIMITS["reset"]
                 and meta["replay_error"] <= LIMITS["replay_m"]
+                and meta["pid_isolated"] is True
                 and final_ok
             )
         else:

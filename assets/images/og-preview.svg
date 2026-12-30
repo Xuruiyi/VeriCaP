@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <rect width="1200" height="630" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="8" fill="#1d4ed8"/>
+  <text x="80" y="112" font-family="Inter, sans-serif" font-size="16" font-weight="700" letter-spacing="2.4" fill="#1d4ed8">VERIFIABLE CODE AS POLICIES</text>
+  <text x="80" y="210" font-family="Plus Jakarta Sans, Inter, sans-serif" font-size="72" font-weight="800" fill="#0f172a">VeriCaP</text>
+  <text x="80" y="276" font-family="Inter, sans-serif" font-size="30" font-weight="500" fill="#475569">Turning Robot Programs into Verifiable Policies</text>
+
+  <g transform="translate(80, 360)">
+    <rect x="0" y="0" width="200" height="168" rx="16" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+    <text x="20" y="34" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#1d4ed8">01 · RELIABILITY</text>
+    <text x="20" y="88" font-family="Inter, sans-serif" font-size="14" fill="#64748b">LIBERO</text>
+    <text x="180" y="88" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700" fill="#0f172a">99.5%</text>
+    <text x="20" y="132" font-family="Inter, sans-serif" font-size="14" fill="#64748b">LIBERO-Pro</text>
+    <text x="180" y="132" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700" fill="#0f172a">94.4%</text>
+
+    <rect x="210" y="0" width="200" height="168" rx="16" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+    <text x="230" y="34" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#1d4ed8">02 · CROSS-TASK</text>
+    <text x="230" y="88" font-family="Inter, sans-serif" font-size="14" fill="#64748b">Unseen</text>
+    <text x="390" y="88" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700" fill="#0f172a">94.0%</text>
+    <text x="230" y="132" font-family="Inter, sans-serif" font-size="14" fill="#64748b">LIBERO-90</text>
+    <text x="390" y="132" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="20" fill="#94a3b8">—</text>
+
+    <rect x="420" y="0" width="200" height="168" rx="16" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+    <text x="440" y="34" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#1d4ed8">03 · BENCHMARK</text>
+    <text x="440" y="88" font-family="Inter, sans-serif" font-size="14" fill="#64748b">Robosuite</text>
+    <text x="600" y="88" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700" fill="#0f172a">90.0%</text>
+    <text x="440" y="132" font-family="Inter, sans-serif" font-size="14" fill="#64748b">RoboCasa365</text>
+    <text x="600" y="132" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="20" fill="#94a3b8">—</text>
+
+    <rect x="630" y="0" width="200" height="168" rx="16" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+    <text x="650" y="34" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#1d4ed8">04 · ENGINE</text>
+    <text x="650" y="88" font-family="Inter, sans-serif" font-size="14" fill="#64748b">ManiSkill 3</text>
+    <text x="810" y="88" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="20" fill="#94a3b8">—</text>
+
+    <rect x="840" y="0" width="200" height="168" rx="16" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+    <text x="860" y="34" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#1d4ed8">05 · EMBODIMENT</text>
+    <text x="860" y="88" font-family="Inter, sans-serif" font-size="14" fill="#64748b">IIWA</text>
+    <text x="1020" y="88" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="20" fill="#94a3b8">—</text>
+    <text x="860" y="132" font-family="Inter, sans-serif" font-size="14" fill="#64748b">UR5e</text>
+    <text x="1020" y="132" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="20" fill="#94a3b8">—</text>
+  </g>
+</svg>

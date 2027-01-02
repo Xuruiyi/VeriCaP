@@ -1695,3 +1695,10 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   html { scroll-behavior: auto; }
   a, button { transition: none; }
 }
+
+.formal-link { color: var(--accent); font-weight: 600; text-decoration: underline; }
+.studio-chips { flex-wrap: wrap; }
+#studio-pages { align-items: center; justify-content: center; gap: 16px; margin-top: 22px; color: #cbd5e1; font: 13px var(--mono); }
+#studio-pages[hidden], #videos .sync-controls[hidden] { display: none; }
+#studio-pages button:disabled { opacity: .4; cursor: default; }
+.studio-thumb[data-outcome="fail"] small, .chip-rate[data-outcome="fail"] { color: #fda4af; }

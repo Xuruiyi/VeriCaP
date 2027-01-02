@@ -9,7 +9,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://xuruiyi.github.io/VeriCaP/">
   <meta property="og:title" content="VeriCaP — Verifiable Code as Policies">
-  <meta property="og:description" content="Turning robot programs into verifiable policies: LIBERO 99.5%, LIBERO-Pro 94.4%, Unseen Compositions 94.0%, Robosuite 90.0%.">
+  <meta property="og:description" content="Turning robot programs into verifiable policies: LIBERO 99.5%, LIBERO-Pro 97.3% (interim), Unseen Compositions 94.0%, Robosuite 90.0%.">
   <meta property="og:image" content="https://xuruiyi.github.io/VeriCaP/assets/images/og-preview.svg">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="VeriCaP — Verifiable Code as Policies">
@@ -89,9 +89,9 @@
         </header>
 
         <figure class="arch-card">
-          <img id="arch-img" src="assets/figures/VeriCaP-Framework-v3.svg" alt="VeriCaP system framework: offline development of a shared library, closed-loop execution from public RGB-D and robot state with backward planning and goal rechecking, independent physical replay verification, and same-prefix paired skill validation.">
+          <img id="arch-img" src="assets/figures/VeriCaP-Framework-v4.png" alt="VeriCaP develops skills offline, executes a mug placement task with closed-loop control and replays the commands in a separate simulation. Paired trials check skill revisions.">
           <figcaption>
-            <span>System Overview — VeriCaP decouples offline library development, closed-loop public RGB-D execution, independent physical replay verification, and same-prefix paired skill validation.</span>
+            <span>The robot places the yellow-and-white mug in the microwave. Replay checks that the gray mug stays in place and the door closes after release.</span>
             <button type="button" id="arch-enlarge">Expand</button>
           </figcaption>
         </figure>
@@ -190,6 +190,7 @@
 
         <div class="studio-bar">
           <div class="studio-tabs" id="studio-tabs" role="group" aria-label="Choose video suite">
+            <button type="button" data-suite="formal" aria-pressed="false">LIBERO-Pro <span>97.3% interim</span></button>
             <button type="button" data-suite="l40_long" aria-pressed="true">LIBERO-10 <span>100%</span></button>
             <button type="button" data-suite="l40_goal" aria-pressed="false">LIBERO-Goal <span>100%</span></button>
             <button type="button" data-suite="l40_object" aria-pressed="false">LIBERO-Object <span>100%</span></button>
@@ -198,7 +199,7 @@
             <button type="button" data-suite="cross" aria-pressed="false">Robosuite <span>90%</span></button>
             <button type="button" data-suite="audit_catches" aria-pressed="false">False Positives</button>
           </div>
-          <input type="search" id="studio-search" class="studio-search" placeholder="Search tasks or objects...">
+          <input type="search" id="studio-search" class="studio-search" aria-label="Search clips by task or slot" placeholder="Search tasks or slot #...">
         </div>
 
         <div class="studio-head">
@@ -232,6 +233,11 @@
           </select>
         </div>
 
+        <div class="studio-nav" id="studio-pages" hidden>
+          <button type="button" aria-label="Previous page">&larr;</button>
+          <span role="status"></span>
+          <button type="button" aria-label="Next page">&rarr;</button>
+        </div>
         <div class="studio-grid" id="studio-grid"></div>
       </div>
     </section>
@@ -271,6 +277,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+  <script src="data/formal.js"></script>
   <script src="assets/js/app.js"></script>
 </body>
 </html>

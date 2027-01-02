@@ -461,7 +461,8 @@
           <div class="bench-box-head">
             <div>
               <h4>${esc(data.liberoPro.name)}</h4>
-              <p>Five-axis structured perturbation benchmark</p>
+              <p>Interim formal result · 357 of 367 completed trials passed. Each trial counts once across versions, including retests on known layouts.</p>
+              <p><button type="button" class="formal-link" id="watch-formal">Watch the recorded trials</button> · <a class="formal-link" href="https://github.com/Xuruiyi/VeriCaP/tree/main/results/formal">View results</a></p>
             </div>
             <span class="big-rate ${data.liberoPro.rate === null ? "empty" : ""}">${esc(fmtRate(data.liberoPro.rate))}</span>
           </div>
@@ -480,6 +481,8 @@
           </div>
         </div>
       </div>`;
+
+    $("#watch-formal").onclick = () => openVideoInStudio("formal_001");
 
     function drawLiberoGrid() {
       const list =
@@ -893,8 +896,31 @@
    * 4. Dark Multi-View Video Theater (#videos)
    * ------------------------------------------------------------------------ */
   function initVideoStudio(studio) {
+    const formal = window.vericapFormal.map(row => {
+      const n = String(row.slot).padStart(3, "0");
+      const id = "formal_" + n;
+      const [, domain, axis] = row.suite.split("_");
+      const variation = {swap: "Position", object: "Object", lan: "Semantic", task: "Task"}[axis];
+      const label = domain[0].toUpperCase() + domain.slice(1) + " · " + variation;
+      const reason = {zero_actions: "initial frame only", support: "support", release: "release"}[row.reason];
+      return {
+        id, suite: "formal", suiteLabel: "LIBERO-Pro · Slot " + n,
+        title: row.instruction, shortTitle: "#" + n + " · " + label,
+        summary: label, outcome: row.outcome, still: !row.steps,
+        rateLabel: (row.outcome === "pass" ? "Pass" : "Fail · " + reason) + (row.attempts > 1 ? " · Retest" : ""),
+        thumb: "assets/thumbs/" + id + "_ext.jpg",
+        cameras: [["External", "ext"], ["Wrist", "wrist"]].map(([name, view]) => ({
+          name, src: "assets/videos/" + id + "_" + view + ".mp4",
+          poster: "assets/thumbs/" + id + "_" + view + ".jpg"
+        }))
+      };
+    });
+    const tasks = studio.tasks.concat(formal);
+    const pages = $("#studio-pages");
+    const [prev, next] = $$("button", pages);
+    const pageSize = 10;
     let activeSuite = "l40_long";
-    let activeId = studio.tasks.find((t) => t.suite === activeSuite).id;
+    let activeId = tasks.find((t) => t.suite === activeSuite).id;
     let searchQ = "";
 
     const tabBtns = $$("#studio-tabs button");
@@ -916,16 +942,20 @@
 
     function visibleList() {
       const q = searchQ.trim().toLowerCase();
+      if (/^#?\d+$/.test(q)) {
+        return formal.filter(t => Number(t.id.slice(7)) === Number(q.replace("#", "")));
+      }
       if (q) {
-        return studio.tasks.filter((t) =>
-          `${t.title} ${t.shortTitle} ${t.suiteLabel} ${t.summary}`.toLowerCase().includes(q)
+        return tasks.filter((t) =>
+          `${t.title} ${t.shortTitle} ${t.suiteLabel} ${t.summary} ${t.rateLabel}`.toLowerCase().includes(q)
         );
       }
-      return studio.tasks.filter((t) => t.suite === activeSuite);
+      return tasks.filter((t) => t.suite === activeSuite);
     }
 
     function render() {
       const list = visibleList();
+      pages.hidden = list.length <= pageSize;
       if (!list.length) {
         gridEl.innerHTML = `<p style="grid-column:1/-1;color:#94a3b8;font-family:var(--mono);font-size:12.5px">No matching clips.</p>`;
         return;
@@ -943,6 +973,8 @@
       $("#studio-suite-chip").textContent = clip.suiteLabel;
       $("#studio-rate-chip").textContent = clip.rateLabel || "Verified";
       $("#studio-task-title").textContent = clip.title;
+      $("#studio-rate-chip").dataset.outcome = clip.outcome || "";
+      $("#videos .sync-controls").hidden = Boolean(clip.still);
 
       playersEl.className =
         clip.cameras.length >= 3
@@ -954,18 +986,30 @@
         .map(
           (cam, ci) => `
           <div class="vid-frame">
-            <video src="${esc(cam.src)}" ${ci === 0 ? `poster="${esc(clip.thumb)}"` : ""} muted loop playsinline controls preload="metadata" aria-label="${esc(clip.title)} — ${esc(cam.name)}"></video>
-            <div class="vid-cap"><span>${esc(cam.name)}</span><span>20 Hz</span></div>
+            ${clip.still
+              ? `<img src="${esc(cam.poster)}" alt="${esc(cam.name)} initial frame">`
+              : `<video src="${esc(cam.src)}" poster="${esc(cam.poster || (ci === 0 ? clip.thumb : ""))}" muted loop playsinline controls preload="metadata" aria-label="${esc(clip.title)} — ${esc(cam.name)}"></video>`}
+            <div class="vid-cap"><span>${esc(cam.name)}</span><span>${clip.still ? "No actions" : "20 Hz"}</span></div>
           </div>`
         )
         .join("");
 
       sync.rebind();
 
-      gridEl.innerHTML = list
+      const start = Math.floor(list.indexOf(clip) / pageSize) * pageSize;
+      prev.disabled = start === 0;
+      next.disabled = start + pageSize >= list.length;
+      $("span", pages).textContent = `${start + 1}–${Math.min(start + pageSize, list.length)} of ${list.length}`;
+      function goTo(index) {
+        activeId = list[index].id;
+        render();
+      }
+      prev.onclick = () => goTo(start - pageSize);
+      next.onclick = () => goTo(start + pageSize);
+      gridEl.innerHTML = list.slice(start, start + pageSize)
         .map(
           (t) => `
-          <button type="button" class="studio-thumb" data-cid="${esc(t.id)}" aria-pressed="${t.id === activeId}">
+          <button type="button" class="studio-thumb" data-outcome="${esc(t.outcome || "")}" data-cid="${esc(t.id)}" aria-pressed="${t.id === activeId}">
             <img src="${esc(t.thumb)}" alt="${esc(t.shortTitle)}">
             <span>${esc(t.shortTitle)}<small>${esc(t.rateLabel)}</small></span>
           </button>`
@@ -985,7 +1029,7 @@
         searchQ = "";
         searchEl.value = "";
         activeSuite = b.dataset.suite;
-        activeId = studio.tasks.find((t) => t.suite === activeSuite).id;
+        activeId = tasks.find((t) => t.suite === activeSuite).id;
         render();
       })
     );
@@ -1012,7 +1056,7 @@
     });
 
     openVideoInStudio = (clipId) => {
-      const hit = studio.tasks.find((t) => t.id === clipId);
+      const hit = tasks.find((t) => t.id === clipId);
       if (!hit) return;
       searchQ = "";
       searchEl.value = "";
@@ -1037,8 +1081,8 @@
     const lb = $("#lightbox");
     const lbImg = $("#lightbox-img");
     const openLb = () => {
-      lbImg.src = "assets/figures/VeriCaP-Framework-v3.svg";
-      lbImg.alt = "VeriCaP System Framework";
+      lbImg.src = $("#arch-img").src;
+      lbImg.alt = $("#arch-img").alt;
       lb.hidden = false;
       document.body.style.overflow = "hidden";
     };

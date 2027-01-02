@@ -168,6 +168,42 @@ class Profile:
         _require(np.all(near.any(axis=1)), "contradictory landmark colour")
         self.camera.verify(frame, (neighbors[0][near], neighbors[1][near]))
 
+    def front_face(self, frame, scene):
+        """Bind the two outer edges of the raised caddy front before any motion."""
+        lo, hi = bounds(self.points, .003)
+        mask = (scene.room & (abs(scene.x - hi[0]) < .005)
+                & (scene.y >= lo[1]) & (scene.y <= hi[1])
+                & (scene.h > .021) & (scene.h < .174) & (scene.red < 94))
+        ix = np.nonzero(mask)
+        _require(len(ix[0]) >= 300, "missing caddy front")
+        y, z = scene.y[ix], scene.h[ix]
+        patches = []
+        for edge in (lo[1], hi[1]):
+            side = abs(y - edge) < .009
+            _require(side.sum() >= 30, "missing caddy end")
+            for height in np.quantile(z[side], [.04, .96]):
+                strip = side & (abs(z - height) < .008)
+                _require(strip.sum() >= 12, "missing caddy corner")
+                patches.append(strip)
+        # The three surviving front corners alone can leave pitch poorly
+        # constrained. Keep the independently observed rear corners as well.
+        if hi[0] - lo[0] > .10:
+            rear = self.patches[:2]
+            use = np.logical_or.reduce(rear)
+            ix = tuple(np.r_[a, b[use]] for a, b in zip(ix, self.ix, strict=True))
+            patches = [np.r_[p, np.zeros(use.sum(), bool)] for p in patches]
+            patches.extend(np.r_[np.zeros(len(y), bool), p[use]] for p in rear)
+        face = Profile.bind(frame, ix, self.reference, book=False)
+        return replace(face, patches=tuple(patches))
+
+    def observe_front(self, frame):
+        drift, visible = self._visible(frame)
+        # Require both outer boundaries, not just the flat central panel.
+        for pair in (self.patches[:2], self.patches[2:4]):
+            _require(any((patch & visible).sum() >= .8 * patch.sum() for patch in pair),
+                     "hidden caddy end")
+        return self._pose(drift, visible, final=False)
+
     def _visible(self, frame):
         self.camera.verify(frame, self.ix)
         dz = frame.depth[self.ix] - self.depth
@@ -235,6 +271,9 @@ class Profile:
             lo, hi = bounds(self.points, .003)
             _require(_cross_wall(pts, lo, hi) and np.all(np.ptp(pts[:, :2], axis=0) >= .5 * (hi - lo)[:2]),
                      "parallel or truncated rim fragments")
+        return self._pose(drift, visible, final=final)
+
+    def _pose(self, drift, visible, *, final):
         matches = [p & visible for p in self.patches if (p & visible).sum() >= max(6, .8 * p.sum())]
         _require(len(matches) >= 3, "unresolved corner identities")
         points = np.stack([self.points[m].mean(axis=0) for m in matches])

@@ -25,7 +25,7 @@ def family(index):
     raise ValueError("unknown task")
 
 
-def connected_robot(channel, max_steps=2200):
+def connected_robot(channel, max_steps=2200, *, robot_type=Robot):
     """Give either policy entry the same camera and proprioception channel."""
     def state():
         q, dq, matrix, width = channel.recv()
@@ -59,7 +59,7 @@ def connected_robot(channel, max_steps=2200):
         channel.send(("clearance",))
         return channel.recv()
 
-    bot = Robot(state(), step, observe, emit, max_steps=max_steps)
+    bot = robot_type(state(), step, observe, emit, max_steps=max_steps)
     bot.entry_clear = clearance
     return bot
 

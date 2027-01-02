@@ -84,6 +84,39 @@ def fit_jaw_end(frame, part, expected, hand, camera, rotation, aperture_m):
     return LoadFit(offset, 0.003, camera, len(face))
 
 
+def confirm_opposite_lid(frame, part, expected, hand, rotation, end_fit, origin):
+    """Pair a measured short end with a wrist view of the opposite lid edge."""
+    basis = jaw_basis(rotation)
+    if (basis is None or end_fit.offset is None or np.linalg.norm(end_fit.offset) > .003
+            or abs(hand[0] - expected[0]) <= .008
+            or np.shape(frame.depth) != frame.xyz.shape[:2]
+            or np.shape(frame.camera_origin) != (3,) or not np.isfinite(frame.camera_origin).all()
+            or np.linalg.norm(frame.camera_origin - origin) <= .10):
+        return None
+    sign = np.sign(hand[0] - expected[0])
+    local = (frame.xyz[(frame.depth > 0) & np.isfinite(frame.depth)] - hand) @ basis
+    # Discard the tool strip and the gripped end. The free edge must predict
+    # the same box centre as the separately measured end between the pads.
+    points = local[sign * local[:, 0] < -.015] - (expected - hand)
+    half = np.asarray(part.span) / 2
+    mask = np.all(abs(points[:, :2]) < half + .010, axis=1) & (abs(points[:, 2]) < .006)
+    lid = points[mask]
+    if len(lid) < 120:
+        return None
+    lo, hi = np.quantile(lid, [.01, .99], axis=0)
+    edge = lo[0] if sign > 0 else hi[0]
+    offset = np.array([edge + sign * half[0], (hi[1] + lo[1]) / 2])
+    if (hi[0] - lo[0] < .60 * part.span[0] or abs(hi[1] - lo[1] - part.span[1]) > .004
+            or max(abs(lo[2]), abs(hi[2])) > .003 or hi[2] - lo[2] > .003
+            or np.linalg.norm(offset) > .003 or np.linalg.norm(offset - end_fit.offset[:2]) > .003):
+        return None
+    cells, _, _ = np.histogram2d(lid[:, 0], lid[:, 1], bins=(6, 4),
+                                 range=((lo[0], hi[0]), (lo[1], hi[1])))
+    if not np.all(cells >= 3):
+        return None
+    return LoadFit(np.zeros(3), .003, "paired_end_and_lid", end_fit.samples + len(lid))
+
+
 def confirm_box_end(frames, part, expected, hand, rotation, aperture_m):
     """Corroborate rigid carriage. Do not steer from two biased visual offsets."""
     if (len(frames) != 2 or not np.isfinite(aperture_m)
@@ -159,7 +192,7 @@ def fit_box(frame, part, expected, hand, camera):
     return LoadFit(np.r_[offset, 0.0], max(0.002, float(residual.max()) / 2), camera, len(visible))
 
 
-def fit_tall_body(frame, part, expected, camera):
+def fit_tall_body(frame, part, expected, camera, *, aperture=None):
     """Check the body below the jaws instead of fitting to a thin folded seam."""
     pts = frame.xyz.reshape(-1, 3) - expected
     window = (pts[:, 2] > -0.105) & (pts[:, 2] < -0.060)
@@ -167,6 +200,16 @@ def fit_tall_body(frame, part, expected, camera):
     if len(visible) < 60:
         return None
     lo, hi = np.quantile(visible[:, :2], [0.015, 0.985], axis=0)
+    if part.kind == "carton" and aperture is not None and hi[0]-lo[0] < .004:
+        # A face-on carton exposes just one vertical wall below the jaws.
+        # Demand full width, depth extent and a matching physical aperture.
+        span = float(max(part.span))
+        wall, center_y = np.median(visible[:, 0]), (hi[1]+lo[1])/2
+        center_x = wall - np.copysign(span/2, wall)
+        if (.042 < span < .061 and abs(aperture-span) <= .006
+                and abs(hi[1]-lo[1]-span) <= .004 and np.hypot(center_x,center_y) <= .005
+                and np.ptp(visible[:,2]) >= .036 and len(visible) >= 150):
+            return LoadFit(np.array([center_x, center_y, 0.]), .004, camera, len(visible))
     if hi[1] - lo[1] < 0.022 or hi[0] - lo[0] < 0.008:
         return None
     if part.kind == "bottle":

@@ -162,8 +162,8 @@ def test_actual_window_adapter_on_typed_files_and_separate_ledger(tmp_path, monk
     monkeypatch.setattr(live, "schedule", lambda *_: plan)
     monkeypatch.setattr(live.legacy, "_terminal_libero",
                         lambda root, plan, row, expected_snap: expected[row["case"]])
-    monkeypatch.setattr(live, "subscription_check", lambda **kwargs: True)
-    panel.before_request = lambda phase: None
+    admissions = []
+    panel.before_request = admissions.append
     panel.route = lambda *_: "read_only"
 
     def execute(plan_file, i, row, done, *, lane, offline):
@@ -178,7 +178,8 @@ def test_actual_window_adapter_on_typed_files_and_separate_ledger(tmp_path, monk
         (tmp_path / f"{key}.reserved").write_text(json.dumps(reserve))
         attempt = f"test-{key}"
         with panel.ledger.open("a") as file:
-            event = dict(opportunity=key + "/0000", registration="test-only", turn=0, attempt_id=attempt)
+            event = dict(opportunity=key + "/0000", registration="test-only", turn=0, attempt_id=attempt,
+                         request_sha256=f"request-{key}", view_sha256=f"view-{key}")
             for phase in ("queued", "started", "finished"):
                 event.update(phase=phase, status=phase)
                 if phase == "finished":
@@ -214,6 +215,7 @@ def test_actual_window_adapter_on_typed_files_and_separate_ledger(tmp_path, monk
     grant = {"reviewed_prefix": check["reviewed_prefix"]}
     second = run_window(plan, host.journal, host=live.ExpansionHost(panel, panels, lane=41))
     assert second["completed"] == 40 and grants == [True, True]
+    assert admissions == ["new_slot"] * 40
     (tmp_path/"admitted.json").write_text("{}")
     report = live.windows(panel, panels, offline=True)
     assert report["registration_sha256"]=="test-only" and report["source_dir"]==str(tmp_path)

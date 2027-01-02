@@ -5,16 +5,21 @@
 [![Project Website](https://img.shields.io/badge/Project-Website-008e89?style=flat-square)](https://xuruiyi.github.io/VeriCaP/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square)](LICENSE)
 
-VeriCaP turns synthesized robot programs into physically verifiable policies. Built on top of [NVIDIA ASPIRE](https://github.com/NVlabs/ASPIRE), VeriCaP separates **program development** (authoring code from public RGB-D observations, robot state, prior skills, and failure traces), **frozen 20 Hz execution** (recording exact issued controls with zero in-loop LLM calls), **independent physics replay** (verifying goal stability at stop and +10 steps, clean object release and ≥50% direct surface support, and continuous protection of required relations), and **shared skill validation & transfer** (comparing single-change revisions from identical starts and prefixes before promoting verified parameters).
+VeriCaP turns language instructions into robot programs. The robot uses RGB-D observations and joint states to guide its actions. A separate simulation replays the commands to verify that the robot moved the right object, released it safely and preserved earlier goals.
 
-Visit the interactive project website for architecture diagrams, the interactive **800-slot LIBERO-40 acceptance matrix & failure audit**, paired same-seed rescue/transfer comparisons, and synchronized multi-camera rollout videos across all **55 tasks**:
-**https://xuruiyi.github.io/VeriCaP/**
+Built on [NVIDIA ASPIRE](https://github.com/NVlabs/ASPIRE), VeriCaP tests each skill revision against the original from the same starting state.
+
+![VeriCaP system overview showing offline skill development, closed-loop execution, independent replay and paired validation](docs/figures/VeriCaP-Framework-v4.png)
+
+[Project website](https://xuruiyi.github.io/VeriCaP/) · [Multi-view recordings](https://xuruiyi.github.io/VeriCaP/#videos)
 
 ---
 
 ## Evaluation Summary
 
-Every score below is a full-denominator independent replay-verified physical pass rate (public RGB-D observations only, frozen 20 Hz execution, zero in-episode LLM queries):
+**LIBERO-Pro · 97.3% interim**. Of 367 completed trials, 357 passed and 10 failed. Each trial counts once across versions, including retests on known layouts. [Trial results and scoring](results/formal/README.md)
+
+### Completed studies
 
 | Evaluation Benchmark | Independent Pass Rate | Layouts | Protection Breaches | Details |
 | --- | ---: | ---: | ---: | --- |

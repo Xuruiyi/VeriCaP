@@ -35,12 +35,29 @@ from cap_harness.vericap.programs.author_ledger import (
 )
 from cap_harness.vericap.programs.author_settings import ASTRA_MODEL, DEVELOPMENT_EFFORT
 
-# The two interrupted submissions have no queryable service identifier. Their
-# inputs stay retired across both recovery and ordinary opening authors.
-RETIRED_INPUTS = {
+# The closed R6 ledger must match exactly the unresolved inputs from that release.
+R6_RETIRED_INPUTS = {
     "92a4a7fd6a4999263030ea27925d75ada3960048ea86b93abc45de8fd7dd7a22": "93448f269d86251297ed7046bae8fc1d55640619c2b4dbbbe930b710d778feb9",
     "e12b33d3e6d7878e98b5b6026ae606d2ba1919c3879b03ce5a50f90c2c073c3b": "8f6079ae668bb4d53ea0285a7e3261a28ab558a4fe2c686a6bee105b125f2d93",
 }
+
+# Later quarantines block both ordinary and recovery authors, without rewriting R6.
+RETIRED_INPUTS = {
+    **R6_RETIRED_INPUTS,
+    # R15 dev8 validation, CLI failed after starting. Billing and delivery remain unknown.
+    "92b0b246c1d99346dbe837ad3a7d7ef3d0177fd5dcd3d30b0fa7d3588ad724a1": "2ac2fba902c4164a433a979328f5bcbef5dffbf92220b0f90fffe46e57745c16",
+    # R15 dev18 validation, metered but no complete, accepted reply archive.
+    "b844b4a60aeeb2e7997a1774b22ce363a12deee5228b0da659204e91ea50f447": "d791245dbbf55faf929f34c30e4c5983dea9d0bd602c2b63193c01bd41f8d5ae",
+    # R15 dev19 validation, metered but not admitted for control.
+    "fb6737d3c32448aca27b218dc10314a78e4bcd3f885542d571354e8171a27664": "0bdcc612de5f15afb9781aa9f328f2822653ef0998cd11ba4293221483100786",
+    # R15 dev20 validation, the CLI completed but the frozen transport gate rejected the turn.
+    "465c2f29e67efa855158fb21d418f4305c5faa564c8f017eefdb3d72ca8cb134": "d98026b2691649e41c02bec8ed4b11e46e9f77fa85dc80d3f8db1037d9cb2575",
+    "15000bdab9b6f386b220fccb68ca5e967dec9c093f8c38ada29e4b5090594f05": "309db81408cc786046658df816091775d0d3f947764811837207ffa4fbca1178",
+}
+RETIRED_ATTEMPT_SHA256 = "62a9ea034437d8dfa234c3ebc14ec5b1d231c55d07ab885164a2d7c573ad0573"
+DEV19_ATTEMPT_SHA256 = "f237480e80879820a850f7e2b3faa00f8bde78dcd05c48781a0acfaf4114bd78"
+DEV20_ATTEMPT_SHA256 = "d7b5391c439dfdb97ee096f4eb9fdf479d8c1a335ac826c465f3c2131c8e5768"
+DEV21_ATTEMPT_SHA256 = "6e76bddffb1f9887e9289ab075dd0aad659b73aa053d09d6a935b29af6580b1b"
 PREVIOUS = Path("results/vericap-stage5-r6-supplement/attempts.jsonl")
 JOURNAL = Path("validation-artifacts/vericap-programs/.codex-author")
 
@@ -95,6 +112,10 @@ def closed_recovery():
 
 
 def check_retired(request_digest, view_digest, *, attempt_id=None, extra_ledgers=()):
+    if attempt_id and sha256_bytes(attempt_id.replace("-", "").lower().encode()) in (
+        RETIRED_ATTEMPT_SHA256, DEV19_ATTEMPT_SHA256, DEV20_ATTEMPT_SHA256, DEV21_ATTEMPT_SHA256
+    ):
+        raise AuthorAttemptError("retired attempt")
     if (request_digest in RETIRED_INPUTS or view_digest in RETIRED_INPUTS.values()
             or request_digest in (INTERRUPTED_REQUEST, STOPPED_REQUEST)
             or view_digest in (INTERRUPTED_VIEW, STOPPED_VIEW)):
@@ -372,12 +393,12 @@ def verify_events(record):
     return raw
 
 
-def verify_stream_file(path, events):
+def verify_stream_file(path, events, *, reconnects=0):
     """Reconcile the persisted thread, turn and usage before releasing a reply."""
     rows = [_decode(line) for line in path.read_bytes().splitlines()]
     expected = [e for e in events if e["type"] in ("thread.started", "turn.started", "turn.completed")]
-    if (rows != expected or [r["type"] for r in rows] !=
-            ["thread.started", "turn.started", "turn.completed"]):
+    if ([r["type"] for r in expected] != ["thread.started", "turn.started", "turn.completed"]
+            or rows != expected[:2] + [{"type": "error"}] * reconnects + expected[2:]):
         raise ValueError("missing or divergent service receipt")
     if str(uuid.UUID(rows[0]["thread_id"])) != rows[0]["thread_id"] or not valid_usage(rows[-1]["usage"]):
         raise ValueError("invalid service identity or usage")
@@ -404,7 +425,7 @@ def book(path, rec, *, previous=None, recovery_limit=8):
         if (
             len(prior) != 12
             or {r["request_sha256"]: r["view_sha256"] for r in prior if r.get("delivery_uncertain")}
-            != RETIRED_INPUTS
+            != R6_RETIRED_INPUTS
         ):
             raise AuthorAttemptError("historical charges do not match")
     if path.resolve() == CLOSED_LEDGER.resolve():

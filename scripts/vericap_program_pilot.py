@@ -208,6 +208,14 @@ def development_backend(folder, row, phase, plan):
         ):
             raise ValueError("unregistered development placement")
         base = SeededClearanceAdapter
+    if plan and "workspace_sampling" in plan:
+        if ("placement_version" not in plan or plan["workspace_sampling"] != "center-workspace-v1"
+                or plan["stage"] not in {"5-validation", "5-initial", "5-integration"}
+                or plan.get("channel") != "codex_subscription"):
+            raise ValueError("unsupported workspace sampling registration")
+        from cap_harness.libero.workspace_center import CenterWorkspaceAdapter
+
+        base = CenterWorkspaceAdapter
     if "variant_v5" in row:
         from vericap_variants_v5 import development_adapter_v5
 

@@ -6,7 +6,6 @@ from dataclasses import asdict
 from io import BytesIO
 
 from vericap_astra_subscription import ledger_state
-from vericap_author_quota import subscription_check
 from vericap_expansion import _read, registration, run_window
 from vericap_program_pilot import development_lane, read
 import vericap_r12_host as legacy
@@ -194,8 +193,8 @@ class ExpansionHost:
         return ()
 
     def service_ready(self):
-        self.panel.before_request("reserve")
-        return bool(subscription_check(phase="reserve"))
+        self.panel.before_request("new_slot")
+        return True
 
     def run_slot(self, row):
         i = self.indices[row["slot"]]

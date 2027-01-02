@@ -72,6 +72,50 @@ def _workspace(frame):
     return (x > 0.16) & (x < 0.99) & (abs(y) < 0.49) & (z > -0.028) & (z < 0.45)
 
 
+def _textured_rims(frame, saturation, value):
+    """Locate a dark patterned bowl by an elevated circular ridge around a recessed interior."""
+    z = frame.xyz[:, :, 2]
+    neutral = _workspace(frame) & (z > -.009) & (saturation < 40) & (value < 231)
+    pixels = np.ones((3, 3), np.uint8)
+    contrast = cv2.dilate(value, pixels) - cv2.erode(value, pixels)
+    dense = cv2.boxFilter((neutral & (contrast > 55)).astype(np.float32), -1, (7, 7))
+    patterned = neutral & (dense > .56)
+    if np.count_nonzero(patterned) < 160:
+        return []
+    # Interior texture is a locator only. Measure the lip on the original depth
+    # ridges, without filling gaps or assuming that the support is horizontal.
+    raised = z > cv2.dilate(z.astype(np.float32), pixels) - .00085
+    edge = neutral & (value <= 120) & (z > .021) & raised
+    spread = cv2.dilate(patterned.astype(np.uint8), np.ones((11, 11), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(spread)
+    result = []
+    for i in range(1, count):
+        x, y, w, height, area = stats[i]
+        if area < 300:
+            continue
+        crop = np.s_[y:y + height, x:x + w]
+        region = labels[crop] == i
+        interior = frame.xyz[crop][region & patterned[crop]]
+        if len(interior) < 160:
+            continue
+        top = np.quantile(interior[:, 2], .98)
+        points = frame.xyz[crop][region & edge[crop] & (z[crop] > top - .035) & (z[crop] < top + .010)]
+        rim = fit_rim(points)
+        if rim is None or any(np.linalg.norm(rim.center - b.center) < .04 for b in result):
+            continue
+        delta = points - rim.center
+        around = (np.abs(delta @ rim.normal) < .004) & (np.abs(np.linalg.norm(delta, axis=1) - rim.radius) < .004)
+        a, b = delta[around, :2].T
+        if np.count_nonzero(np.histogram(np.arctan2(b, a), 16, (-np.pi, np.pi))[0]) < 7:
+            continue
+        rel = interior - rim.center
+        depth = -(rel @ rim.normal)
+        radial = np.linalg.norm(rel + depth[:, None] * rim.normal, axis=1)
+        if np.count_nonzero((radial < .036) & (depth > .016) & (depth < .058)) >= 28:
+            result.append(rim)
+    return result
+
+
 def rims(frame):
     h, s, v = _hsv(frame)
     gold = (h >= 23) & (h <= 40) & (s > 26) & (v > 90)
@@ -81,7 +125,7 @@ def rims(frame):
         rim = fit_rim(points)
         if rim is not None and all(np.linalg.norm(rim.center - b.center) > 0.04 for b in result):
             result.append(rim)
-    return result
+    return result or _textured_rims(frame, s, v)
 
 
 def find_bowls(frame):
@@ -95,14 +139,28 @@ def _red(frame):
 
 
 def find_plate(frame):
-    """Fit the red bands of the plate, discarding compact red packaging."""
+    """Fit the plate bands, discarding compact packaging and noncircular markings."""
     mask = _red(frame) & (frame.xyz[:, :, 2] < 0.022)
     circles = []
     for p in _groups(frame, mask, 5, 150):
         center, r = _circle(p[:, :2])
         if 0.051 <= np.median(r) <= 0.065 and (abs(r - 0.058) < 0.011).mean() > 0.88:
             circles.append((len(r), np.r_[center, np.median(p[:, 2])]))
-    return max(circles, key=lambda c: c[0])[1] if circles else None
+    if circles:
+        return max(circles, key=lambda c: c[0])[1]
+    # A coloured stripe may change hue. Require the same physical radius and
+    # broad angular support before accepting a plate without the usual red band.
+    _, saturation, value = _hsv(frame)
+    stripe = (saturation > 77) & (value > 87) & _workspace(frame) & (frame.xyz[:, :, 2] < .022)
+    for p in _groups(frame, stripe, 3, 500):
+        center, r = _circle(p[:, :2])
+        good = abs(r - .058) < .011
+        if good.mean() <= .88 or not .051 <= np.median(r) <= .065:
+            continue
+        x, y = (p[good, :2] - center).T
+        if np.count_nonzero(np.histogram(np.arctan2(y, x), 16, (-np.pi, np.pi))[0] > 4) >= 12:
+            circles.append(np.r_[center, np.median(p[good, 2])])
+    return circles[0] if len(circles) == 1 else None
 
 
 def _cookies(frame, plate):
@@ -110,6 +168,17 @@ def _cookies(frame, plate):
     mask = _red(frame) & (xyz[:, :, 2] < 0.018)
     mask &= (xyz[:, :, 0] - plate[0]) ** 2 + (xyz[:, :, 1] - plate[1]) ** 2 > 0.078**2
     p = xyz[mask]
+    if len(p) >= 50 and np.max(np.ptp(p[:, :2], axis=0)) > .16:
+        # A lit cooktop adds a second red landmark. Retain components
+        # with a visible low side wall, excluding horizontal heating coils.
+        groups = [c for c in _groups(frame, mask, 3, 50) if np.count_nonzero(c[:, 2] < .010) >= 25]
+        if not groups:
+            return None
+        # The printed top and low red side wall can be disconnected in RGB.
+        # Only combine them within one compact package footprint.
+        p = np.vstack(groups)
+        if np.max(np.ptp(p[:, :2], axis=0)) > .12:
+            return None
     return np.median(p[:, :2], axis=0) if len(p) >= 50 else None
 
 
@@ -188,7 +257,47 @@ def find_stove(frame):
             return np.r_[(low + high) / 2, np.quantile(p[:, 2], 0.9)]
         if (surface := level_support(p)) is not None:
             surfaces.append(surface)
+    if not surfaces and np.count_nonzero(mask) >= 500:
+        # Separate the horizontal heating element from a nearby knob
+        # connected to it in image space but at another height.
+        heights, counts = np.unique(np.round(z[mask], 4), return_counts=True)
+        level = heights[counts.argmax()]
+        for points in _groups(frame, mask & (abs(z-level) < .001), 2, 500):
+            if (surface := level_support(points)) is not None:
+                surfaces.append(surface)
     return surfaces[0] if len(surfaces) == 1 else None
+
+
+def stove_entry(cloud, target, radius):
+    """Approach an overhung burner from its open side before sliding in at seat height."""
+    local = cloud[:, :2] - target[:2]
+    overhead = (cloud[:, 2] > target[2] + .07) & (np.linalg.norm(local, axis=1) < radius + .025)
+    if np.count_nonzero(overhead) < 100 or not .050 < radius < .060:
+        return None
+    # A free half-plane must extend to the burner centre. Use the largest
+    # axis-aligned gap so the measured rim clears the overhang on descent.
+    directions = np.array([[1.,0.],[-1.,0.],[0.,1.],[0.,-1.]])
+    edges = np.max(local[overhead] @ directions.T, axis=0)
+    index = int(np.argmin(edges))
+    if edges[index] >= 0:
+        return None
+    away = directions[index]
+    # Centre the vertical leg between the shelf and the nearest protrusion
+    # on the open side, such as a burner knob.
+    along = local @ away
+    cross = local @ np.array([-away[1], away[0]])
+    lip = (abs(cross) <= radius+.003) & (cloud[:, 2] > target[2]+.006)
+    front = along[lip & (along > 0)]
+    approach = radius + .008
+    if len(front):
+        approach = min(approach, (edges[index] + front.min())/2)
+    if approach <= .040 or approach-edges[index] < radius+.003:
+        return None
+    seat = target + np.r_[.040 * away, 0.]
+    entry = tuple(away * (approach - .040))
+    corridor = np.linalg.norm(local, axis=1) < .18
+    height = float(np.max(cloud[corridor, 2]) + .080)
+    return seat, entry, max(.225, height)
 
 
 def _has_rect_fill(pts2, axes, min_fill: float = 0.55) -> bool:
@@ -235,19 +344,108 @@ def source_rail(frame, level, *, baseline=None):
     _, s, v = _hsv(frame)
     mask = (_workspace(frame) & (abs(frame.xyz[:, :, 2] - height) < .012)
             & (v < 150) & (v > 31) & (s < 13))
-    matches = []
-    for points in _groups(frame, mask, 2, 120):
-        lo, hi = np.quantile(points, [.01, .99], axis=0)
-        length = np.linalg.norm((hi-lo)[:2])
-        if .065 < length < .113 and .006 < hi[2]-lo[2] < .019:
-            matches.append((lo+hi)/2)
-    if baseline is not None and len(matches) > 1:
+
+    def pulls(groups):
+        for points in groups:
+            lo, hi = np.quantile(points, [.01, .99], axis=0)
+            length = np.linalg.norm((hi-lo)[:2])
+            if .065 < length < .113 and .006 < hi[2]-lo[2] < .019:
+                yield (lo+hi)/2
+
+    matches = list(pulls(_groups(frame, mask, 2, 120)))
+    if baseline is not None and len(matches) != 1:
         # A moving hand or a rising bowl may add a remote contour. Do not
         # bind a second nearby pull, average detections, or advance the origin.
         if np.shape(baseline) != (3,) or not np.isfinite(baseline).all():
             return None
+        if not matches:
+            # Dilation can bridge a one-pixel gap to the passing bowl.
+            # Recheck the same frame's unexpanded contours against the same bounds.
+            matches = list(pulls(_groups(frame, mask, 1, 120)))
+        if not matches:
+            # The wrist and rail can touch in image space while remaining separate in depth.
+            from scipy.sparse.csgraph import connected_components
+            from scipy.spatial import cKDTree
+            points = frame.xyz[mask]
+            if len(points) >= 120:
+                tree = cKDTree(points)
+                graph = tree.sparse_distance_matrix(tree, .004, output_type="coo_matrix")
+                _, labels = connected_components(graph)
+                matches = list(pulls(points[labels == i] for i in np.flatnonzero(np.bincount(labels) >= 120)))
         matches = [p for p in matches if np.linalg.norm(p - baseline) < .045]
     return matches[0] if len(matches) == 1 else None
+
+
+def oblique_rails(frame, level, *, after_pull=False):
+    """Locate the pull and a closed reference along the measured cabinet normal."""
+    roof = cabinet(frame)
+    if level not in ("top", "middle"):
+        return None
+    xyz = frame.xyz
+    if roof is None:
+        # A tilted, partially occluded rectangle can bias the PCA axis. The
+        # enclosing rectangle and three measured rails must agree below.
+        roofs = []
+        for points in _groups(frame, (abs(xyz[:, :, 2] - .215) < .002) & _workspace(frame), 3, 1200):
+            center, size, _ = cv2.minAreaRect(np.float32(points[:, :2]))
+            if .16 < min(size) < .22 and .22 < max(size) < .29:
+                roofs.append(np.r_[center, np.median(points[:, 2])])
+        if len(roofs) != 1:
+            return None
+        roof = roofs[0]
+    top = (abs(xyz[:, :, 2] - roof[2]) < .001) & (np.linalg.norm(xyz[:, :, :2] - roof[:2], axis=2) < .19)
+    if top.sum() < 900:
+        return None
+    center, size, angle = cv2.minAreaRect(np.float32(xyz[top, :2]))
+    if not (.16 < min(size) < .22 and .22 < max(size) < .29):
+        return None
+    yaw = np.radians(angle if size[0] > size[1] else angle - 90)
+    along = np.array([np.cos(yaw), np.sin(yaw), 0.])
+    axis = np.array([-along[1], along[0], 0.])
+    if abs(axis[0]) < .10 or axis[1] < .70:
+        return None
+    origin = np.r_[center, roof[2]]
+    local = xyz - origin
+    front = local @ axis
+    _, s, v = _hsv(frame)
+    mask = (abs(local @ along) < .063) & (front > .097) & (front < .32) & (v < 150) & (v > 31) & (s < 13)
+    pulls = []
+    # Lower handles may disappear behind the pulled drawer. For an upper
+    # pull the fixed roof supplies the reference in both observations.
+    heights = (-.036, -.109, -.178)
+    if after_pull:
+        heights = heights[:1 if level == "top" else 2]
+    for height in heights:
+        matches = []
+        for points in _groups(frame, mask & (abs(local[:, :, 2] - height) < .012), 2, 120):
+            pts = points - origin
+            edge = np.quantile(pts @ axis, .99)
+            lip = pts[pts @ axis > edge - .016]
+            # The lower bar is only used as a closed reference. A far bowl
+            # rim in the same height band cannot be that reference.
+            if height == heights[-1] and not after_pull and len(pulls) == 2:
+                if abs(edge - .008 - (pulls[0] - origin) @ axis) > .008:
+                    continue
+            lo, hi = np.quantile(np.c_[lip @ along, lip[:, 2]], [.02, .98], axis=0)
+            if .059 < hi[0]-lo[0] < .095 and .004 < hi[1]-lo[1] < .019:
+                x, z = (lo + hi) / 2
+                matches.append(origin + x * along + (edge - .008) * axis + [0., 0., z])
+        if len(matches) != 1:
+            return None
+        pulls.append(matches[0])
+    if level == "top":
+        if not after_pull and (np.linalg.norm((pulls[1]-pulls[2])[:2]) > .008
+                              or abs((pulls[0]-pulls[1]) @ along) > .008
+                              or not .105 < (pulls[1] - origin) @ axis < .145
+                              or abs((pulls[0]-pulls[1]) @ axis) > .012):
+            return None
+        return pulls[0], origin, axis
+    upper, middle = pulls[:2]
+    if ((not after_pull and np.linalg.norm((upper - pulls[2])[:2]) > .008)
+            or abs((middle - upper) @ along) > .008
+            or not .105 < (upper - origin) @ axis < .145):
+        return None
+    return middle, upper, axis
 
 
 def rail(frame, roof, level):

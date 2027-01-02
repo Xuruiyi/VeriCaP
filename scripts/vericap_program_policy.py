@@ -56,7 +56,12 @@ def rule_author(request, _frame):
 
 def main(channel, mode, instruction, budget, author_options="{}"):
     try:
-        bot = connected_robot(channel, max_steps=int(budget))
+        if mode.startswith("v5"):
+            from cap_harness.vericap.programs.thin_live import Live
+
+            bot = connected_robot(channel, max_steps=int(budget), robot_type=Live)
+        else:
+            bot = connected_robot(channel, max_steps=int(budget))
         if mode.startswith("v5"):
             from cap_harness.vericap.programs.author_backend import create_author_backend
             from cap_harness.vericap.programs.lesson import RimRule
@@ -67,8 +72,11 @@ def main(channel, mode, instruction, budget, author_options="{}"):
             defer_rim_clearance = False
             defer_pkg_clearance = False
             landing_mode = "cond"
-            successor_lookahead = True
-            ranking_mode = None
+            # F v7 found no paired gain. Keep the experimental variants explicit.
+            successor_lookahead = False
+            ranking_mode = "current_only"
+            # Explicit comparisons must use the requested policy on every call.
+            rank_whole_layout = "+rank=" not in mode and "+lookahead=" not in mode
             local_only = mode == "v5+local-only"
             clean_mode = "v5" if local_only else mode
             if "+explicit-park" in clean_mode:
@@ -206,6 +214,7 @@ def main(channel, mode, instruction, budget, author_options="{}"):
                 landing_mode=landing_mode,
                 successor_lookahead=successor_lookahead,
                 ranking_mode=ranking_mode,
+                rank_whole_layout=rank_whole_layout,
                 local_only=local_only,
             )
         elif mode.startswith("shared"):

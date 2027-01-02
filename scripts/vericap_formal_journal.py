@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 from vericap_formal_results import Outcome
-from vericap_formal_roster import COMPLETE, FIRST
+from vericap_formal_roster import COMPLETE, FIRST, MIXED_COMPLETE, MIXED_FIRST, state_count
 
 from cap_harness.vericap.programs.author_ledger import _strict_json_line
 from cap_harness.vericap.programs.expansion import content_id
@@ -24,15 +24,25 @@ def _freeze(rows, version, registration):
     from collections import Counter
 
     n = len(rows)
-    if (n not in (1550, 1750) or Counter(r["panel"] for r in rows[:1550]) != FIRST
-            or (n == 1750 and Counter(r["panel"] for r in rows) != COMPLETE)
+    mixed = n in (sum(MIXED_FIRST.values()), sum(MIXED_COMPLETE.values()))
+    first, complete = (MIXED_FIRST, MIXED_COMPLETE) if mixed else (FIRST, COMPLETE)
+    boundary, total = sum(first.values()), sum(complete.values())
+    if (n not in (boundary, total) or Counter(r["panel"] for r in rows[:boundary]) != first
+            or (n == total and Counter(r["panel"] for r in rows) != complete)
             or len({r["slot"] for r in rows}) != n or not version or not registration):
         raise ValueError("invalid evaluation registration")
-    for j, r in enumerate(rows):
-        if (type(r["saved_index"]) is not int or r["saved_index"] != j % 5
-                or r["slot"] != f"{r['panel']}/{r['task']}/{j%5}"
-                or r["task"] != rows[j - j%5]["task"] or r["panel"] != rows[j - j%5]["panel"]):
+    j = 0
+    while j < n:
+        head = rows[j]
+        count = state_count(head["task"]) if mixed else 5
+        group = rows[j:j+count]
+        if len(group) != count or any(
+            type(r["saved_index"]) is not int or r["saved_index"] != i
+            or r["task"] != head["task"] or r["panel"] != head["panel"]
+            or r["slot"] != f"{r['panel']}/{r['task']}/{i}" for i, r in enumerate(group)
+        ):
             raise ValueError("changed ordinal or saved-state identity")
+        j += count
     return dict(event="registered", stage="7-formal", registration=registration, version=version,
                 count=n, order=content_id(rows))
 

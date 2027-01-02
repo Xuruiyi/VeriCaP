@@ -613,7 +613,7 @@ class Scene:
                 return (low + high) / 2
         raise Unresolved("pudding lid")
 
-    def stove(self):
+    def stove(self, *, before_pull=None):
         # The black raised bar sits on a disk. The heating element is the
         # adjacent low circular surface in front of this bar.
         black = (self.red < 82) & (self.green < 82) & (self.blue < 82)
@@ -646,9 +646,53 @@ class Scene:
             )
             heat = self.xyz[coil]
             if len(heat) < 100 or np.min(np.ptp(heat[:, :2], axis=0)) < 0.09:
+                # An open drawer may occlude the coil. Require the current dial
+                # and a stationary patch of the previously localized heating disk.
+                if before_pull is not None and len(heat) >= 100 and before_pull.xyz.shape == self.xyz.shape:
+                    prior = Scene(before_pull).stove()
+                    if np.linalg.norm(dial - prior.dial) > .005:
+                        continue
+                    same = np.linalg.norm(heat - before_pull.xyz[coil], axis=1) < .001
+                    local = np.linalg.norm(heat - prior.burner, axis=1) < .067
+                    visible = heat[same & local]
+                    if len(visible) >= 100 and np.min(np.ptp(visible[:, :2], axis=0)) >= .035:
+                        return Stove(dial, float(angle), prior.burner)
                 continue
             return Stove(dial, float(angle), midpoint(heat, 0.006))
         raise Unresolved("stove bar and burner")
+
+    def turned_bar_yaw(self, prior, *, before=None):
+        """Follow a bound dial when the rotated bar hides much of its base."""
+        if not self.lit(prior.burner):
+            raise Unresolved("unlit burner")
+        local = self.room & (np.linalg.norm(self.xyz[:, :, :2] - prior.dial[:2], axis=2) < .061)
+        dark = local & (self.red < 82) & (self.green < 82) & (self.blue < 82)
+        mask = dark & (self.h > .017) & (self.h < .0235)
+        base = self.xyz[mask]
+        if len(base) < 40 or np.ptp(base[:, 1]) < .069:
+            raise Unresolved("dial base moved or hidden")
+        if np.linalg.norm(midpoint(base)[:2] - prior.dial[:2]) > .008:
+            # A turned bar hides one side of the disk. Match stationary points
+            # on both sides of the pivot instead of centering the visible part.
+            if before is None or before.xyz.shape != self.xyz.shape:
+                raise Unresolved("dial base moved or hidden")
+            fixed = base[np.linalg.norm(base - before.xyz[mask], axis=1) < .001]
+            if (len(fixed) < 40 or np.ptp(fixed[:, 1]) < .069
+                    or not np.all((fixed.min(0)[:2] < prior.dial[:2]) & (prior.dial[:2] < fixed.max(0)[:2]))):
+                raise Unresolved("dial base moved or hidden")
+        angles = []
+        for region in components(dark & (self.h > .035) & (self.h < .065), 120):
+            pts = self.xyz[region]
+            values, axes = np.linalg.eigh(np.cov(pts[:, :2].T))
+            width, length = np.ptp(pts[:, :2] @ axes, axis=0)
+            delta = (midpoint(pts)[:2] - prior.dial[:2]) @ axes
+            if (.058 < length < .102 and .012 < width < .041 and values[1] > values[0] * 2
+                    and abs(delta[0]) <= width / 2 + .004 and abs(delta[1]) < length / 4
+                    and abs(np.quantile(pts[:, 2], .94) - .025 - prior.dial[2]) <= .004):
+                angles.append(float(np.arctan2(axes[1, 1], axes[0, 1])))
+        if len(angles) != 1:
+            raise Unresolved("ambiguous dial rotation")
+        return angles[0]
 
     def lit(self, burner):
         near = (self.x - burner[0]) ** 2 + (self.y - burner[1]) ** 2 < 0.069**2
@@ -696,6 +740,18 @@ class Scene:
             cap = self.xyz[near & (self.h > 0.151) & (self.h < 0.18)]
             if len(cap) >= 12 and np.max(np.ptp(cap[:, :2], axis=0)) < 0.024:
                 return midpoint(cap)
+            if not len(cap):
+                # Confirm a shorter bottle by the compact cork directly above
+                # the green neck, excluding the tall background in the same column.
+                cork = (near & (self.h > .136) & (self.h <= .151)
+                        & (self.red > self.green + 15) & (self.green > self.blue + 10))
+                tips = [self.xyz[r] for r in components(cork, 12)]
+                if len(tips) == 1:
+                    tip = tips[0]
+                    span = np.ptp(tip[:, :2], axis=0)
+                    if (np.all((span > .006) & (span < .024))
+                            and 0 < midpoint(tip)[2] - high[2] < .014):
+                        return midpoint(tip)
         raise Unresolved("bottle cap")
 
     def cabinet(self):

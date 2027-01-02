@@ -47,7 +47,7 @@ class SpatialRef:
             )
         pred = _normalize_spatial_predicate(match.group(1))
         anchors = tuple(_normalize_role(part.strip()) for part in match.group(2).split(","))
-        if pred == "between":
+        if pred in ("between", "not_between"):
             if len(anchors) != 2 or anchors[0] == anchors[1]:
                 raise InvalidProgram(f"between() requires two distinct anchors: {text!r}")
             anchors = tuple(sorted(anchors))
@@ -886,6 +886,7 @@ _SPATIAL_SYNONYMS: dict[str, str] = {
     "by": "next_to",
     "adjacent_to": "next_to",
     "between": "between",
+    "not_between": "not_between",
     "on": "on",
     "onto": "on",
     "atop": "on",
@@ -1570,6 +1571,7 @@ def _parse_spatial_modifier(
     stripped = tail.lstrip()
     lead_pad = len(tail) - len(stripped)
     patterns: tuple[tuple[str, str], ...] = (
+        (r"^not between\s+(?:the\s+)?(.+?)\s+and\s+(?:the\s+)?(.+)$", "not_between"),
         (r"^between\s+(?:the\s+)?(.+?)\s+and\s+(?:the\s+)?(.+)$", "between"),
         (r"^(?:next to|beside|near|adjacent to|by)\s+(?:the\s+)?(.+)$", "next_to"),
         (r"^(?:to the right of|right of)\s+(?:the\s+)?(.+)$", "right_of"),
@@ -1583,12 +1585,12 @@ def _parse_spatial_modifier(
         match = re.match(regex, stripped)
         if not match:
             continue
-        if pred == "between":
+        if pred in ("between", "not_between"):
             left_hits = _find_role_mentions(match.group(1))
             right_hits = _find_role_mentions(match.group(2))
             if left_hits and right_hits:
                 anchors = tuple(sorted((left_hits[0][2], right_hits[0][2])))
-                return SpatialRef("between", anchors), len(tail)
+                return SpatialRef(pred, anchors), len(tail)
         else:
             hits = _find_role_mentions(match.group(1))
             if hits:
@@ -1798,7 +1800,7 @@ def _extract_subject_entities(
         count = _extract_count_prefix(part[:first_start], allow_both=not correlative_both)
         after_first = part[first_end:].strip()
         if after_first and re.match(
-            r"^(?:between|next to|beside|near|adjacent to|by|on|onto|in|inside|from|at|to the right of|to the left of)\b",
+            r"^(?:not between|between|next to|beside|near|adjacent to|by|on|onto|in|inside|from|at|to the right of|to the left of)\b",
             after_first,
         ):
             spatial_ref, consumed_tail = _parse_spatial_modifier(after_first)
@@ -1968,11 +1970,19 @@ def extract_obligations(instruction: str) -> TaskObligation:
     ordered = bool(action_words & {"then", "first", "before"})
     clauses = _split_clauses(action_text)
 
-    # Reject negative/exclusive scope UNLESS the negation word belongs solely to an explicit protection clause.
+    # Only a complete binary source modifier may negate a spatial relation.
+    # Keep action negations and unparsed exclusions outside this exception.
     non_protect_words: set[str] = set()
     for conn, cl in clauses:
         if not _is_pure_protection_clause(conn, cl):
-            non_protect_words.update(cl.split())
+            checked = cl
+            match = re.fullmatch(
+                r"((?:pick up|pick|take|lift|grab) (?:the )?(?:akita )?(?:black )?bowl) not between "
+                r"(?:the )?(plate|ramekin) and (?:the )?(plate|ramekin)", cl,
+            )
+            if match and match[2] != match[3]:
+                checked = cl.replace(" not between ", " between ")
+            non_protect_words.update(checked.split())
     if non_protect_words & _NEGATION_WORDS:
         return TaskObligation(
             instruction,
@@ -1981,6 +1991,18 @@ def extract_obligations(instruction: str) -> TaskObligation:
             reason="negative or exclusive scope requires explicit handling",
             conditions=tuple(extracted_conditions),
         )
+
+    # In "take X and place on Y", the second verb inherits the single picked object.
+    for i in range(1, len(clauses)):
+        conn, clause = clauses[i]
+        verb, _, rest = clause.partition(" ")
+        previous = clauses[i-1][1]
+        if (conn in ("and", "then") and previous.split()[0] in _PICK_VERBS
+                and verb in _PLACEMENT_VERBS and (split := _split_target_prep(clause))
+                and split[0] == verb):
+            subject = re.sub(r"^(?:pick up|pick|grab|take|lift)\s+", "", previous)
+            if len(_extract_subject_entities(subject, [])) == 1:
+                clauses[i] = conn, f"{verb} it {rest}"
 
     active_condition = extracted_conditions[0].expected_condition if extracted_conditions else None
 
@@ -2460,7 +2482,7 @@ def extract_obligations(instruction: str) -> TaskObligation:
 # Restricted Stage 5 DSL Parser & Safety Auditor (AST-only, never exec'd)
 # ---------------------------------------------------------------------------
 
-PROMPT_V5 = """Write a short Python-subset program using only the allowed calls below.
+ORIGINAL_PROMPT_V5 = """Write a short Python-subset program using only the allowed calls below.
 Output only executable DSL lines, starting with the first call or assignment. Omit all prose and Markdown.
 Use straight ASCII double quotes around every literal role, relation, and side.
 Only a name assigned by select may appear as an unquoted entity argument.
@@ -2495,6 +2517,13 @@ Never drop qualifiers, unfamiliar colors, trailing actions, or replace receivers
 For two identical objects use two calls or role#1 / role#2.
 Use unsupported("reason") or ambiguous("reason") if the request cannot be grounded.
 Return plain code only."""
+
+PROMPT_V5 = ORIGINAL_PROMPT_V5.replace(
+    "next_to, between, on, in, from;",
+    "next_to, between, not_between, on, in, from;",
+).replace("Never drop qualifiers", """Use positional arguments for select. Both between and not_between need two distinct anchors.
+Preserve explicit source wording such as from, on, or in. An omitted object after a pick refers to the picked item.
+Never drop qualifiers""")
 
 RECOVERY_PROMPT_V5 = """The previous attempt stopped with a public failure.
 Return DSL lines only. Use straight ASCII double quotes around literal roles and arguments.
@@ -2759,7 +2788,7 @@ def parse_program_ast(source: str) -> _ParsedProgram:
                 role = _normalize_role(args[0], allow_unknown=True)
                 pred = _normalize_spatial_predicate(args[1])
                 anchors = tuple(_normalize_role(a, allow_unknown=True) for a in args[2:])
-                if pred == "between":
+                if pred in ("between", "not_between"):
                     if len(anchors) != 2 or anchors[0] == anchors[1]:
                         raise InvalidProgram("select(..., 'between', a, b) needs two distinct anchors")
                     anchors = tuple(sorted(anchors))

@@ -6,6 +6,8 @@ started by exec and receives no adapter, seed, environment state or reward.
 
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 from multiprocessing import Pipe
@@ -18,6 +20,7 @@ import time
 import imageio.v2 as imageio
 import numpy as np
 from PIL import Image
+import vericap_aspire_worker
 from vericap_aspire_worker import (
     initial_state,
     journal_adapter,
@@ -37,7 +40,7 @@ from cap_harness.validation.common_replay import common_declaration, score_nativ
 from cap_harness.vericap.programs.author_settings import author_settings
 from cap_harness.vericap.programs.recovery_audit import initial_state_digest
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(vericap_aspire_worker.__file__).resolve().parent
 BASE = Path("validation-artifacts/libero40").resolve()
 
 
@@ -94,6 +97,37 @@ def _frame(adapter, writers):
     for name, writer in writers.items():
         rgb = adapter._raw_observation[name + "_image"]
         writer.append_data(np.ascontiguousarray(rgb[::-1]))
+
+
+class _ViewRecorder:
+    """Compress at most two copied observations while the simulator advances."""
+
+    def __init__(self):
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="view")
+        self.pending = deque()
+
+    @staticmethod
+    def _write(base, rgb, depth, K, T):
+        Image.fromarray(rgb).save(base.with_suffix(".png"), compress_level=1)
+        np.savez_compressed(base.with_suffix(".npz"), depth=depth, K=K, T=T)
+
+    def record(self, base, camera, T):
+        if len(self.pending) == 2:
+            self.pending.popleft().result()
+        self.pending.append(self.pool.submit(
+            self._write, base, camera.rgb.copy(), camera.depth_m.copy(), camera.intrinsics.copy(), T.copy()
+        ))
+
+    def check(self, *, flush=False):
+        for job in self.pending:
+            if flush or job.done():
+                job.result()
+        if flush:
+            self.pending.clear()
+
+    def close(self):
+        self.pool.shutdown(wait=True)
+        self.check(flush=True)
 
 
 FAULT_FRAMES = {
@@ -219,12 +253,14 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
     stall_at = None
     stalled = False
     robot = obs.robot_state
+    recorder = _ViewRecorder()
     try:
         parent.send(public_state(obs.robot_state))
         while True:
             command, *args = parent.recv()
             step = adapter.consumed_steps
             if command == "step":
+                recorder.check()
                 if subscription is not None and (not next_turn or awaiting_proposal is not None):
                     raise ValueError("control before verified subscription delivery")
                 target, grip = args
@@ -257,10 +293,7 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
                     path = folder / "views"
                     path.mkdir(exist_ok=True)
                     base = path / f"{step:04d}-{name}"
-                    Image.fromarray(camera.rgb).save(base.with_suffix(".png"), compress_level=1)
-                    np.savez_compressed(
-                        base.with_suffix(".npz"), depth=camera.depth_m, K=camera.intrinsics, T=T
-                    )
+                    recorder.record(base, camera, T)
                     log(events, dict(event="observe", step=step, camera=name))
                 hidden = bool(
                     (placed or fault in ("opening_missing", "opening_short"))
@@ -288,9 +321,11 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
                                          np.isfinite(public_depth) & (public_depth > 0)))))
                 parent.send((public_rgb, public_depth, camera.intrinsics, T))
             elif command == "subscription" and subscription is not None:
+                recorder.check(flush=True)
                 request, digest = args
                 check_public_turn(request, instruction=obs.task_context.language, step=step,
-                                  limit=limit, expected_turn=next_turn)
+                                  limit=limit, expected_turn=next_turn,
+                                  prefix=lines(folder / "events.jsonl") if not step and next_turn else ())
                 if (public_view is None or public_view[0] != step or awaiting_proposal is not None
                         or digest != sha256_bytes(frame_png_bytes(public_view[1]))):
                     raise ValueError("missing current public image")
@@ -363,8 +398,11 @@ def _policy(adapter, obs, index, ep, folder, writers, events, *, planner=None, o
             else:
                 raise ValueError("unrecognized policy message")
     finally:
-        parent.close()
-        proc.wait(timeout=30)
+        try:
+            parent.close()
+            proc.wait(timeout=30)
+        finally:
+            recorder.close()
     if proc.returncode != 0:
         raise RuntimeError("policy process failed")
     return status, error, len(observations)

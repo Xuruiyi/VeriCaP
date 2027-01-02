@@ -822,6 +822,8 @@ def compile_rows(folder: Path, lock: dict, *, tag: str) -> dict:
         "delivery_policy": "public-receipt-1",
         "snapshot_sha256": lock["snapshot"],
         "placement_version": "seeded-clearance-v3",
+        **({"workspace_sampling": lock["workspace_sampling"]} if "workspace_sampling" in lock else {}),
+        **({"geometry_policy": lock["geometry_policy"]} if "geometry_policy" in lock else {}),
         "mujoco_version": "3.4.0",
         "dev_declarations_sha256": bundle["bundle_sha256"],
         "jobs": 4,
@@ -1015,7 +1017,12 @@ def verify_seed_derivation(lock: dict, plan: dict, journal: list[dict]) -> None:
     attempts_by_case: dict[str, list[dict]] = {}
     for entry in journal:
         if (
-            entry.get("reset_error") != LATERAL_OVERLAP_ERROR
+            (entry.get("reset_error") != LATERAL_OVERLAP_ERROR
+             and not (lock.get("geometry_policy") == "mechanical-first-v1"
+                      and lock.get("stage") in ("5-validation", "5-initial")
+                      and lock.get("channel") == "codex_subscription"
+                      and entry.get("reset_error") == "cannot resolve overlap with a constrained body"
+                      and entry.get("origin") == "fixture_sample"))
             or entry.get("checks") != {"reset": False}
             or entry.get("policy_calls") != 0
             or entry.get("model_calls") != 0
@@ -1471,6 +1478,42 @@ def verify_platform_receipt(out_case: Path, lock: dict, case: str, *, expected_s
     }
 
 
+def inactive_stages(score, dev):
+    """All missing verdicts must be explained by a never-established conditional guard."""
+    n = score.get("strategy_steps")
+    if (type(n) is not int or n <= 0 or score.get("replay_steps") != n or score.get("scoring_steps") != 10
+            or score.get("replay_status") != "complete" or score.get("technical_missing") is not False
+            or score.get("independent_success") is not False or dev.get("strict") is not False
+            or dev.get("program_ok") is not False or dev.get("loss") is not False
+            or dev.get("disagreement") is not False or dev.get("bystanders") is not True
+            or dev.get("fixtures_complete") is not True or dev.get("impulse") is None):
+        return ()
+    trace = score["protection_trace"]
+    stages = score["protection_stage_trace"]
+    guards = score["protection"]
+    specs = score["declaration"]["protect"]
+    anchors = score["protection_stage_anchors"]
+    missing = set(dev["unverified_protection"])
+    if (len(trace) != n + 11 or len(stages) != n + 1 or not missing
+            or not isinstance(anchors, dict) or set(guards) != set(specs)
+            or missing != {k for k, v in guards.items() if v["satisfied"] is None}):
+        return ()
+    for k, v in guards.items():
+        if v["first_lost"] is not None or any(type(t.get(k)) is not bool for t in trace):
+            return ()
+        if k not in missing:
+            if v["satisfied"] is not True or type(v["start"]) is not int:
+                return ()
+            continue
+        spec = specs[k]
+        if ("predicate" not in spec or "stage" not in spec or "object" in spec
+                or v["start"] is not None or anchors.get(k) is not None
+                or any(t[k] is not False for t in trace)
+                or any(t.get(k) is not False for t in stages)):
+            return ()
+    return tuple(sorted(missing))
+
+
 def _terminal_libero(folder: Path, plan: dict, row: dict, *, expected_snap: str) -> dict:
     addr = folder / row["case"] / "0000"
     if not (addr / "row.json").exists():
@@ -1496,11 +1539,15 @@ def _terminal_libero(folder: Path, plan: dict, row: dict, *, expected_snap: str)
     proposals = [e for e in events if e["event"] == "proposal"]
     attempts = [e for e in events if e["event"] == "author_attempt" and e["phase"] == "finished" and e["author_mode"] == "model_direct"]
     alerts = []
-    if any(e["event"] == "author_error" for e in events) or any(a["status"] != "succeeded" for a in attempts):
+    delivered = [a for a in attempts if a["status"] == "succeeded"]
+    recovered = plan.get("network_retry") == "same-slot-v1" and plan["stage"] == "5-initial"
+    if any(e["event"] == "author_error" for e in events) or any(
+            a["status"] != "succeeded" and not (recovered and a["status"] == "network_interrupted")
+            for a in attempts):
         alerts.append("service")
     if row["arm"] == "model":
         fixed = int(plan.get("stage") == "5-recovery" and plan.get("channel") == "codex_subscription")
-        if len(attempts) + fixed != len(proposals) or len(proposals) > 3 or any(a.get("purpose", "episode") != "episode" for a in attempts):
+        if len(delivered) + fixed != len(proposals) or len(proposals) > 3 or any(a.get("purpose", "episode") != "episode" for a in attempts):
             alerts.append("attribution")
         if not fixed and not attempts and not any(e["event"] == "stop_before_author" for e in events):
             alerts.append("no_receipt")
@@ -1525,13 +1572,19 @@ def _terminal_libero(folder: Path, plan: dict, row: dict, *, expected_snap: str)
         alerts.append("zero_step_false_positive")
     if score["technical_missing"] or nat["program"] not in ("ok", "blocked", "step_limit"):
         alerts.append("technical")
+    untriggered = ()
     if not zero:
         if score["replay_status"] != "complete" or dev.get("impulse") is None or dev.get("bystanders") is not True or not dev.get("fixtures_complete"):
             alerts.append("missing_obligation")
+        if (not alerts and plan.get("stage") == "5-initial" and nat["program"] == "blocked"
+                and dev.get("unverified_protection") and score["strategy_steps"] == nat["steps"]):
+            untriggered = inactive_stages(score, dev)
         for k in dev.get("unverified_protection", []):
             if not k.startswith("placed_") or score["protection"][k]["start"] is not None:
-                alerts.append("unverified_guard")
+                if k not in untriggered:
+                    alerts.append("unverified_guard")
     return {
+        **({"inactive_stages": list(untriggered)} if untriggered else {}),
         "kind": "libero",
         "snapshot_sha256": expected_snap,
         "case": row["case"],

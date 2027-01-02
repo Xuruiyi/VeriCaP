@@ -56,7 +56,8 @@ def test_only_settled_turns_in_order_from_the_same_registration(tmp_path):
     def write(n, *, last_pending=False):
         with path.open("w") as f:
             for turn in range(n):
-                base = dict(registration="fixture", opportunity="item", turn=turn, attempt_id=f"test-{turn}")
+                base = dict(registration="fixture", opportunity="item", turn=turn, attempt_id=f"test-{turn}",
+                            request_sha256=f"{turn+10:064x}", view_sha256=f"{turn+20:064x}")
                 for state in ("queued", "started", "finished"):
                     if state == "finished":
                         if last_pending and turn == n-1:

@@ -28,7 +28,10 @@ class PlacementConflict(ValueError):
         self.evidence = evidence
 
 
-def _conflict(model, data, scratch, contact, changes):
+LATERAL = "lateral overlap needs a different scene"
+
+
+def _conflict(model, data, scratch, contact, changes, *, reason="constrained"):
     """Identify the rejecting contact in the scratch state, before any edits commit."""
     import mujoco as mj
 
@@ -44,11 +47,11 @@ def _conflict(model, data, scratch, contact, changes):
                     joint_types=[mj.mjtJoint(int(model.jnt_type[j])).name for j in joints])
 
     return PlacementConflict(
-        "cannot resolve overlap with a constrained body",
+        LATERAL if reason == "lateral" else "cannot resolve overlap with a constrained body",
         evidence=dict(version=VERSION, engine=ENGINE, distance_m=distance, normal_z=normal_z,
                       members=[member(first, g1), member(second, g2)],
                       sampled_qpos=data.qpos.tolist(), rejected_qpos=scratch.qpos.tolist(),
-                      uncommitted_changes=len(changes)),
+                      reason=reason, changes=changes, uncommitted_changes=len(changes)),
     )
 
 
@@ -61,6 +64,30 @@ def _free_address(model, body):
     if model.jnt_type[joint] != mj.mjtJoint.mjJNT_FREE:
         return None
     return int(model.jnt_qposadr[joint])
+
+
+def placement_state(model, data):
+    """Capture contacts on a scratch copy. Never advance a reset to diagnose rejection."""
+    import mujoco as mj
+
+    scratch = mj.MjData(model)
+    scratch.qpos[:] = data.qpos
+    scratch.qvel[:] = data.qvel
+    mj.mj_fwdPosition(model, scratch)
+    return dict(qpos=scratch.qpos.tolist(), contacts=_contacts(model, scratch))
+
+
+def _contacts(model, scratch):
+    """Record the ordered contact frame, including the identity of any fixed support."""
+    contacts = []
+    for c in scratch.contact:
+        a, b = (int(model.body_weldid[model.geom_bodyid[g]]) for g in c.geom)
+        free = [_free_address(model, i) for i in (a, b)]
+        if c.dist < -EPS_M and a != b and free != [None, None]:
+            contacts.append(dict(geoms=list(map(int, c.geom)), bodies=[a, b],
+                                 distance_m=float(c.dist), normal_z=float(c.frame[2]),
+                                 free=free, workspace_base=[bool(horizontal_base(model, g)) for g in c.geom]))
+    return contacts
 
 
 def _overlaps(model, scratch):
@@ -200,12 +227,16 @@ def clear_seeded_overlaps(model, data, *, stacks=(), on_surface=()):
             low_geom, high_geom = high_geom, low_geom
         addr = _free_address(model, upper)
         if addr is None or (lower and _free_address(model, lower) is None):
-            raise _conflict(model, data, scratch, pairs[pair], changes)
+            error = _conflict(model, data, scratch, pairs[pair], changes)
+            error.evidence["rejected_contacts"] = _contacts(model, scratch)
+            raise error
         patch_evidence = None
         if lower and 0 < abs(nz) < 0.7:
             patch_evidence = _support_patch(model, scratch, lower, upper, on_surface)
         if abs(nz) < (0.7 if lower else 1.0 - 1e-6) and patch_evidence is None:
-            raise ValueError("lateral overlap needs a different scene")
+            error = _conflict(model, data, scratch, pairs[pair], changes, reason="lateral")
+            error.evidence["rejected_contacts"] = _contacts(model, scratch)
+            raise error
         support = model.body(model.geom_bodyid[low_geom]).name
         if not lower and not horizontal_base(model, low_geom):
             raise ValueError("unregistered static support")
@@ -278,9 +309,19 @@ class SeededClearanceAdapter(LiberoAdapter):
             host.obj_body_id[item] for item, base in on.items()
             if item in host.objects_dict and ("table_" in base or base.startswith("floor_"))
         }
-        self.placement_evidence = clear_seeded_overlaps(
-            model, data, stacks=stacks, on_surface=on_surface
-        )
+        try:
+            self.placement_evidence = clear_seeded_overlaps(
+                model, data, stacks=stacks, on_surface=on_surface
+            )
+        except PlacementConflict as exc:
+            if getattr(self, "trace_development_geometry", False) and exc.evidence:
+                # clear_seeded_overlaps writes only on success, so the live state
+                # still describes the instant just before clearance.
+                prior = placement_state(model, data)
+                exc.evidence.update(before_clearance=prior,
+                                    raw_sample=getattr(self, "_original_placement", prior),
+                                    committed=False, settle_ticks=0)
+            raise
         poses = []
         self.placement_evidence.update(
             sampled_qpos=before,

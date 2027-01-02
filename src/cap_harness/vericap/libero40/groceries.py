@@ -88,42 +88,63 @@ def _identify(points, colors, plane):
     span = upper - lower
     r, g, b = colors.astype(float).T
     blue = np.mean((b > 1.4 * r) & (b > 1.2 * g) & (b > 32))
-    if 0.12 < h < 0.17 and np.all((span > 0.127) & (span < 0.19)) and np.mean(colors[high]) > 130:
-        return Package("basket", "bin", top, span)
+    if 0.12 < h < 0.17 and np.all((span > 0.127) & (span < 0.19)):
+        # A coloured liner darkens the rim. Verify an open mouth with all
+        # four edges present rather than relaxing the solid-surface test.
+        local = (cap-top[:2]) / span
+        edges = [np.count_nonzero(local[:, axis] * sign > .38)
+                 for axis in (0, 1) for sign in (-1, 1)]
+        hollow = (min(edges) >= 25 and np.mean(np.max(abs(local), axis=1) < .32) < .02
+                  and np.ptp(points[:, 2]) > .09)
+        if np.mean(colors[high]) > 130 or hollow:
+            return Package("basket", "bin", top, span)
     if np.max(hi[:2] - lo[:2]) > 0.102:
         return None
     if 0.012 < h < 0.047 and 0.061 < span[0] < 0.09 and 0.03 < span[1] < 0.055:
-        if blue > 0.17:
+        # Recoloured spreads retain their rectangular footprints. Combine
+        # the dimensions with the printing, not just the dominant hue.
+        compact = h < .022 and span[0] < .077 and span[1] < .040
+        green_wrap = np.mean((g > 1.15*r) & (g > 1.6*b)) > .35
+        red_print = np.mean((r > 1.7*g) & (r > 1.9*b) & (r > 60)) > .20
+        if blue > 0.17 or (red_print and h < .022 and span[0] >= .077 and .039 < span[1] < .044
+                           and np.mean(b[high]-g[high]) > -14):
             label = "cream_cheese"
-        elif np.mean((r > 1.7 * g) & (r > 1.9 * b) & (r > 60)) > 0.20:
+        elif red_print or (green_wrap and compact):
             label = "butter"
         else:
             label = "chocolate_pudding"
         return Package(label, "box", top, span)
-    if 0.067 < h < 0.102 and np.all((span > 0.051) & (span < 0.078)):
+    regular_can = .067 < h < .102 and np.all((span > .051) & (span < .078))
+    large_can = .102 <= h < .13 and np.all((span > .082) & (span < .108)) and blue > .17
+    if regular_can or large_can:
         # The small pull tab protrudes from one edge of the lid. Estimate
         # centre from the can wall as well to avoid following that protrusion.
         top[:2] = (lo[:2] + hi[:2]) / 2
         green = np.mean((g > 1.65 * b) & (g > 1.1 * r))
+        lid = np.linalg.norm(points[:, :2] - top[:2], axis=1) < .018
+        lid &= points[:, 2] > top[2] - .015
+        warmth = np.median((r - g)[lid]) if lid.sum() >= 40 else None
         if blue > 0.10:
-            label = "alphabet_soup"
+            # Printed labels can change colour independently of the can end.
+            metal = warmth is not None and np.median(np.ptp(colors[lid].astype(float), axis=1)) < 20
+            label = "tomato_sauce" if metal and warmth < -2.5 else "alphabet_soup"
         elif green > 0.05:
             label = "tomato_sauce"
         else:
             # A foreground carton can hide most of the printed label. On the
             # visible central lid the soup metal is warmer than the sauce lid.
-            lid = np.linalg.norm(points[:, :2] - top[:2], axis=1) < 0.018
-            lid &= points[:, 2] > top[2] - 0.015
-            if lid.sum() < 40:
-                return None
-            warmth = np.median((r - g)[lid])
-            if abs(warmth) < 1.5:
+            if warmth is None or abs(warmth) < 1.5:
                 return None
             label = "alphabet_soup" if warmth > 0 else "tomato_sauce"
         return Package(label, "can", top, span)
-    if 0.123 < h < 0.167 and span[0] < 0.012 and 0.042 < span[1] < 0.061:
+    if 0.123 < h < 0.167 and min(span) < 0.012 and 0.042 < max(span) < 0.061:
         orange = np.mean((r > 50) & (g > r * 0.62) & (b < g * 0.52))
-        return Package("orange_juice" if orange > 0.10 else "milk", "carton", top, span)
+        # Separate an orange fruit print from yellow packaging with a
+        # saturated sealing ridge. Keep the observed orientation.
+        light_print = (np.ptp(colors.astype(float), axis=1) < 30) & (colors.mean(axis=1) > 70)
+        yellow_seam = (np.mean((b[high] < .45*g[high]) & (g[high] > .6*r[high])) > .65
+                       and np.mean(light_print) > .05 and np.ptp(points[:, 2]) > .05)
+        return Package("orange_juice" if orange > .10 and not yellow_seam else "milk", "carton", top, span)
     if 0.102 < h < 0.17 and np.all((span > 0.016) & (span < 0.042)):
         if h < 0.131:
             label = "bbq_sauce"
@@ -132,7 +153,9 @@ def _identify(points, colors, plane):
             # contrast. Require a green majority against both other channels.
             green_cap = (g[high] > 1.45 * r[high]) & (g[high] > 1.35 * b[high])
             green_cap &= g[high] >= 7
-            dressing = np.mean(g[high] - r[high]) > 15 or np.mean(green_cap) > .60
+            red_cap = (r[high] > 3*g[high]) & (r[high] > 3*b[high]) & (r[high] > 45)
+            dressing = (np.mean(g[high] - r[high]) > 15 or np.mean(green_cap) > .60
+                        or (np.mean(red_cap) > .75 and np.mean(g > 1.3*r) > .01))
             label = "salad_dressing" if dressing else "ketchup"
         return Package(label, "bottle", top, span)
     return None
@@ -188,7 +211,7 @@ def _separate_heights(points, colors, plane):
             continue
         # The narrow ridge gives the centre and the side of the square
         # footprint. A small margin includes the carton seams.
-        mask = np.max(np.abs(points[:, :2] - item.top[:2]), axis=1) <= item.span[1] / 2 + 0.003
+        mask = np.max(np.abs(points[:, :2] - item.top[:2]), axis=1) <= max(item.span) / 2 + 0.003
         if (mask & covered).any():
             return ()
         covered |= mask
@@ -203,8 +226,7 @@ def _separate_heights(points, colors, plane):
     return cartons
 
 
-def detect(frame):
-    """Only bind uniquely classified visible objects."""
+def _classified(frame):
     parts = {}
     for points, colors, plane in _overhead(frame):
         package = _identify(points, colors, plane)
@@ -223,7 +245,31 @@ def detect(frame):
                     )
                     for item in separated:
                         parts.setdefault(item.name, []).append(item)
-    return {k: ps[0] for k, ps in parts.items() if len(ps) == 1}
+    return parts
+
+
+def detect(frame):
+    """Only bind uniquely classified visible objects."""
+    return {k: ps[0] for k, ps in _classified(frame).items() if len(ps) == 1}
+
+
+def stationary_bottle(frame, role, prior, basket):
+    """Resolve a duplicate cap label only for an already bound bystander.
+
+    A short bottle raised by the basket floor can have the apparent height
+    of a tall one. Keep both candidates out of the grasp detector.
+    """
+    if basket is None or basket.kind != "bin" or not np.isfinite(prior).all():
+        return None
+    candidates = _classified(frame).get(role, [])
+    if len(candidates) != 2 or any(p.kind != "bottle" for p in candidates):
+        return None
+    near, other = sorted(candidates, key=lambda p: np.linalg.norm(p.top - prior))
+    if (np.linalg.norm(near.top - prior) <= .003
+            and np.any(abs(near.top[:2] - basket.top[:2]) > basket.span / 2 + .04)
+            and np.all(abs(other.top[:2] - basket.top[:2]) + other.span / 2 < basket.span / 2 - .005)):
+        return near
+    return None
 
 
 def _obstacle_cloud(frame, tcp, objects):
@@ -237,7 +283,7 @@ def _obstacle_cloud(frame, tcp, objects):
             continue
         # End-on camera views expose just the front wall and sealing ridge.
         # Complete the square shoulder from the measured length of that ridge.
-        side = np.linspace(-0.5, 0.5, 17) * package.span[1]
+        side = np.linspace(-0.5, 0.5, 17) * max(package.span)
         x, y = np.meshgrid(side, side)
         face = np.stack([x, y, np.full_like(x, -0.022)], axis=-1)
         cloud.append(face.reshape(-1, 3) + package.top)
@@ -352,6 +398,7 @@ def _transport(
     *,
     grasp_plan=None,
     on_lift=None,
+    on_pinch=None,
     place_orientation=None,
     via_points=(),
     box_pinch=None,
@@ -407,6 +454,8 @@ def _transport(
     if closed < 0.08:
         bot.event("empty_grasp", item=part.name, width=closed)
         return False
+    if on_pinch is not None:
+        on_pinch()
     if not bot.move(grasp + [0.0, 0.0, 0.05], orientation, speed=0.004):
         return False
     if bot.width < closed * 0.60:

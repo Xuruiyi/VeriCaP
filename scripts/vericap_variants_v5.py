@@ -1132,7 +1132,27 @@ def _object_geoms(model, instance):
     return ids
 
 
-def _scale_collision_bounds(model, geom_ids, factor):
+def _slide_height_center(model, geom_ids):
+    """Mid-height of all contact bounds in moving-body coordinates."""
+    import mujoco
+
+    lower, upper = np.inf, -np.inf
+    rotation = np.empty(9)
+    for gid in geom_ids:
+        if not (model.geom_contype[gid] or model.geom_conaffinity[gid]):
+            continue
+        mujoco.mju_quat2Mat(rotation, model.geom_quat[gid])
+        vertical = rotation.reshape(3, 3)[2]
+        box = model.geom_aabb[gid]
+        center = model.geom_pos[gid, 2] + vertical @ box[:3]
+        half = abs(vertical) @ box[3:]
+        lower, upper = min(lower, center - half), max(upper, center + half)
+    if not np.isfinite((lower, upper)).all() or lower >= upper:
+        raise ValueError("invalid sliding body envelope")
+    return float((lower + upper) / 2)
+
+
+def _scale_collision_bounds(model, geom_ids, factor, pivot):
     """Keep compiled broad-phase bounds consistent with uniform shape scaling.
 
     The intervention changes geometry only. Inertia and mass remain fixed.
@@ -1148,7 +1168,7 @@ def _scale_collision_bounds(model, geom_ids, factor):
         if count:
             rotation = np.empty(9)
             mujoco.mju_quat2Mat(rotation, model.body_iquat[body])
-            origin = model.body_ipos[body] @ rotation.reshape(3, 3)
+            origin = (model.body_ipos[body] - pivot) @ rotation.reshape(3, 3)
             bounds = model.bvh_aabb[first : first + count]
             bounds[:, :3] = (bounds[:, :3] + origin) * factor - origin
             bounds[:, 3:] *= factor
@@ -1203,9 +1223,24 @@ def scale_geometry(raw, vmeta, goals):
                 raise ValueError(f"mesh {mid} on {prefix!r} is shared with unrelated geoms")
             meshes.append(mid)
     before = np.c_[raw.geom_pos, raw.geom_size, raw.geom_rbound, raw.geom_aabb]
-    _scale_collision_bounds(raw, ids, float(scale[0]))
+    pivot = np.zeros(3)
+    if binding and raw.joint(binding["scale_joint"]).type[0] == mujoco.mjtJoint.mjJNT_SLIDE:
+        # A drawer can share the cabinet's floor origin. Scaling about it
+        # would translate the entire drawer into its unmodified neighbour.
+        pivot[2] = _slide_height_center(raw, ids)
+        binding["scale_center_body"] = pivot.tolist()
+    _scale_collision_bounds(raw, ids, float(scale[0]), pivot)
     raw.geom_pos[ids] *= scale
+    raw.geom_pos[ids] += (1. - scale) * pivot
     raw.geom_size[ids] *= scale
+    # A compiled inertia-frame shortcut ignores geom_pos entirely. Scaling
+    # moves an offset shape while the body's inertial frame stays fixed.
+    for gid in ids:
+        if ((raw.geom_sameframe[gid] == mujoco.mjtSameFrame.mjSAMEFRAME_INERTIA
+             and not np.array_equal(raw.geom_pos[gid], raw.body_ipos[body]))
+                or (raw.geom_sameframe[gid] == mujoco.mjtSameFrame.mjSAMEFRAME_BODY
+                    and np.any(raw.geom_pos[gid]))):
+            raw.geom_sameframe[gid] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
     for mid in meshes:
         start = int(raw.mesh_vertadr[mid])
         raw.mesh_vert[start : start + int(raw.mesh_vertnum[mid])] *= scale
@@ -1263,6 +1298,10 @@ def development_adapter_v5(folder: Path, row: dict[str, Any], phase: str, *, bas
 
             model = env.env.sim.model
             data = env.env.sim.data
+            if getattr(self, "trace_development_geometry", False):
+                from cap_harness.libero.seeded_placement import placement_state
+
+                self._original_placement = placement_state(model._model, data._data)
             changes: dict[str, Any] = {
                 "variant_id": vmeta["variant_id"],
                 "template": vmeta.get("short_template", vmeta["template"]),

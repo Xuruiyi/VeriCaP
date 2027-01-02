@@ -141,7 +141,7 @@ def _push_segment(bot, point, rotation, tolerance, *, state_machine=None):
     return True
 
 
-def push_along_corridor(bot, scene, *, state_machine=None):
+def push_along_corridor(bot, scene, *, state_machine=None, follow_contact=False):
     plates = scene.plates()
     if len(plates) != 1:
         raise Unresolved("plate")
@@ -164,8 +164,18 @@ def push_along_corridor(bot, scene, *, state_machine=None):
         way.insert(1, np.r_[outer_x, edge[1] - 0.089, p[2]])
     bot.event("plate_corridor", carton=edge, way=np.array(way), near_edge=near_edge)
     goto(bot, above(p, 0.149), R)
-    for i, point in enumerate(way):
+    contact_z = p[2]
+    for i, waypoint in enumerate(way):
+        point = waypoint
         early = len(way) == 4 and i == 1
+        if follow_contact and i:
+            # Use the measured height at the end of the loaded descent.
+            # Keep light pressure without accumulating vertical error on lateral legs.
+            if i == 1 or (len(way) == 4 and i == 2):
+                contact_z = float(np.clip(bot.p[2] - .0015, p[2], p[2] + .007))
+            # Turning inward across the plate needs more vertical preload
+            # than the straight traverse to keep the pad inside the lip.
+            point = above(point, (contact_z + p[2]) / 2 if i == len(way) - 1 else contact_z)
         if not _push_segment(bot, point, R, .012 if early else .002, state_machine=state_machine):
             if i != len(way) - 1:
                 raise Unresolved("interrupted before final push")

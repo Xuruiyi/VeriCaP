@@ -401,19 +401,20 @@ def roll_window(
         if row["batch"] != batch or not room:
             report["decision"] = "checkpoint"
             break
-        if row["arm"] == "model":
-            if legacy:
-                available = quota()
-                ready = type(available) is int and available >= PER_SLOT
-            else:
-                try:
-                    ready = service_ready() is True
-                except Exception as exc:  # Preserve the checkpoint across service failures.
-                    report["service_error"] = type(exc).__name__
-                    ready = False
-            if report["available_calls"] < PER_SLOT or not ready:
-                report.update(decision="pause", pause=sorted(findings | {"resources"}))
-                break
+        model = row["arm"] == "model"
+        ready = True
+        if not legacy:
+            try:
+                ready = service_ready() is True
+            except Exception as exc:  # Preserve the checkpoint across service failures.
+                report["service_error"] = type(exc).__name__
+                ready = False
+        elif model:
+            available = quota()
+            ready = type(available) is int and available >= PER_SLOT
+        if not ready or (model and report["available_calls"] < PER_SLOT):
+            report.update(decision="pause", pause=sorted(findings | {"resources"}))
+            break
         reservation = dict(event="reserved", version=version, slot=row["slot"])
         if findings:
             reservation["release"] = dict(prefix=prefix, reasons=sorted(findings))

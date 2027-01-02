@@ -71,3 +71,7 @@ local-stations/
 *.bundle
 *.pyc
 .DS_Store
+
+# Local research notes and private evaluation runs
+/项目文档/
+/results/vericap-*/

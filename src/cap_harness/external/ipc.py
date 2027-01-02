@@ -17,7 +17,7 @@ POLICY = SOURCE.parents[1] / "scripts" / "vericap_formal_platform_policy.py"
 MODULES = {
     "": "__init__ arm_spec artifacts contracts errors geometry panda_tools progress",
     "vericap": "__init__",
-    "vericap/libero40": ("__init__ bowls bowls_reacquire bowls_vision contact_state experience groceries "
+    "vericap/libero40": ("__init__ bowls bowls_reacquire bowls_vision contact_state experience finger_sweep groceries "
                          "kitchen kitchen_book kitchen_common kitchen_oven kitchen_slide kitchen_vision motion vision"),
     "vericap/programs": ("__init__ author_backend author_settings calibration capabilities carried_planner "
                          "caddy_support landmark_profile "

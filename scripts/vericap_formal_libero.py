@@ -5,6 +5,7 @@ from pathlib import Path
 from vericap_aspire_worker import HEIGHT, WIDTH, Episode
 from vericap_astra_subscription import ACTOR, CHANNEL, ledger_state
 from vericap_formal_results import Outcome
+from vericap_formal_roster import state_count
 
 from cap_harness.validation.common_replay import PROTOCOL, score_common_receipt
 from cap_harness.validation.evaluators.common_declarations import common_declaration
@@ -52,10 +53,48 @@ def bind_saved(position, admission):
                 expected_initial=admission["expected_initial"], planner="v5-astra", arm="model")
 
 
+def bind_saved_panel(positions, admissions, *, version, registration):
+    """Construct a one-to-one saved-worker plan in the frozen LIBERO order."""
+    if not positions or not all(type(x) is str and x.strip() for x in (version, registration)):
+        raise ValueError("missing frozen saved panel identity")
+    rows = []
+    tasks = {}
+    directories = {}
+    counts = {}
+    for position, admission in zip(positions, admissions, strict=True):
+        if admission["version"] != version or admission["registration"] != registration:
+            raise ValueError("mixed saved-state registrations")
+        row = bind_saved(position, admission)
+        task = position["task"]
+        identity = (row["case"], row["instruction"], admission["bddl_id"], admission["declaration_id"])
+        if (directories.setdefault(row["case"], task) != task or tasks.setdefault(task, identity) != identity
+                or row["slot"] != counts.get(task, 0) or (row["slot"] and rows[-1]["case"] != row["case"])):
+            raise ValueError("aliased task directory or inconsistent saved group")
+        counts[task] = row["slot"] + 1
+        rows.append(row)
+    if any(n != 5 and not (n == 3 and state_count(task) == 3 and task.startswith(
+            ("libero-pro:libero_", "Environment/"))) for task, n in counts.items()):
+        raise ValueError("incomplete or repeated saved group")
+    return rows
+
+
 def _read(path):
     if not path.is_file() or path.absolute() != path.resolve():
         raise ValueError("missing or indirect evidence")
     return _strict_json_line(path.read_bytes())
+
+
+def plan_path(panel, plan, row):
+    """An immutable saved-state plan per admitted group, sharing a single journal."""
+    if "saved_group" not in plan:
+        return panel / "plan.json"
+    index = plan["saved_group"]
+    width = plan.get("saved_count", 5)
+    if (type(index) is not int or not 0 <= index < 250 or index != row["index"]
+            or type(width) is not int or width not in (3, 5) or len(plan["rows"]) != width or any(r["index"] != index for r in plan["rows"])
+            or [r["slot"] for r in plan["rows"]] != list(range(width))):
+        raise ValueError("wrong formal group plan")
+    return panel / "plans" / f"{index:04d}.json"
 
 
 def physical_fields(native, score):
@@ -108,7 +147,11 @@ def _settled_requests(ledger, opportunity, registration):
                    or last["status"] != "succeeded" or last["registration"] != registration
                    for index, (turn,last) in enumerate(found))):
         raise ValueError("unregistered turn, opportunity or request count")
-    return tuple(item["attempt_id"] for _,item in found)
+    attempts = tuple(r["attempt_id"] for (slot, _), values in history.items()
+                     if slot == opportunity for r in values[2::3])
+    if not len(found) <= len(attempts) <= 3 or len(set(attempts)) != len(attempts):
+        raise ValueError("unregistered formal request count")
+    return attempts
 
 
 def rebuild_libero(panel, plan, position, admission):
@@ -124,7 +167,7 @@ def rebuild_libero(panel, plan, position, admission):
             or plan["snapshot_sha256"] != admission["version"]
             or content_id([r for r in plan["rows"] if r["case"] == row["case"] and r["slot"] == row["slot"]])
             != content_id([row])
-            or content_id(_read(panel / "plan.json")) != content_id(plan)):
+            or content_id(_read(plan_path(panel, plan, row))) != content_id(plan)):
         raise ValueError("unverified registration, ledger or formal plan")
     folder = panel / row["case"] / f"{row['slot']:04d}"
     scope = Episode(**row["episode"]).scope

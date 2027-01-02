@@ -8,6 +8,7 @@ import itertools
 import json
 from pathlib import Path
 
+from vericap_formal_variants import ordered_obligations
 from vericap_program_pilot import BASE, read
 from vericap_variants_v5 import (
     _sha256_json,
@@ -100,10 +101,7 @@ def make_variant(item, text, key, private):
             and decl["window_ticks"] == 10, f"unverified declaration {key}")
     obligations = dict(native_goal=item["goals"], window=10, release=decl["released"])
     if item["change"] == "ordered":
-        keys = ["placed_" + g[1] for g in item["goals"]]
-        require(all(decl["protect"][k]["predicate"] == g and decl["protect"][k]["stage"]["supported"]
-                    for k, g in zip(keys, item["goals"], strict=True)), "missing release stages")
-        obligations.update(order=keys, count=2, independent_support=True)
+        obligations = ordered_obligations(decl, item["goals"])
     variant = dict(
         template=item["template"], condition="successor", axes=["Task"], transforms=["task_change"],
         task_change=item["change"], instruction=item["instruction"], seed=item["seed"],
@@ -111,6 +109,8 @@ def make_variant(item, text, key, private):
         bddl_sha256=_sha256_text(changed), declaration_scope=scope, declaration_sha256=_sha256_json(decl),
         design_obligations=obligations,
     )
+    if "required_order" in obligations:
+        variant["required_order"] = deepcopy(obligations["required_order"])
     variant["variant_params_sha256"] = compute_variant_params_digest(variant)
     return variant, decl
 

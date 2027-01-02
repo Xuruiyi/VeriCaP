@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import drawing
 from .judges import IndependentJudge
 from .obligations import SETTLE
 from .replay import Journal, checked_actions, read_new, replay, write_new
@@ -50,7 +51,10 @@ def capture_initial(slot, output, *, panda_reference=None):
         if any(frame["rgb"].shape[:2] != (slot.height, slot.width) for frame in views.values()):
             raise ValueError("wrong camera dimensions")
         spec = IndependentJudge(sim, slot.task).spec
-        write_new(output / "initial.json", dict(slot=slot, cameras=cameras, obligations=spec))
+        initial = dict(slot=slot, cameras=cameras, obligations=spec)
+        if drawing.enabled(slot):
+            initial["private_target"], _ = drawing.bind_target(sim.env, asdict(slot))
+        write_new(output / "initial.json", initial)
 
 
 def verify_initial(slot, source):
@@ -58,7 +62,10 @@ def verify_initial(slot, source):
     if read_new(source / "initial.json")["slot"] != asdict(slot):
         raise ValueError("saved index or identity mismatch")
     with open_slot(slot, read_new(CONFIG)) as (sim, _, _):
-        return sim.reset_from(source, TOLERANCES[slot.engine])
+        errors = sim.reset_from(source, TOLERANCES[slot.engine])
+        if drawing.enabled(slot):
+            drawing.verify_target(sim, source)
+        return errors
 
 
 def _proprioception(sim):
@@ -95,11 +102,14 @@ def run_controls(slot, saved, output, public_exchange, hold):
     output.mkdir()
     with open_slot(slot, read_new(CONFIG)) as (sim, cameras, _):
         reset_error = sim.reset_from(saved, TOLERANCES[slot.engine])
+        if drawing.enabled(slot):
+            drawing.verify_target(sim, saved)
         if sim.physx:
             raw = sim.env.get_obs()
         else:
             raw = sim.env._get_observations(force_update=True)
-        with Journal(output, sim) as journal:
+        success = drawing.native_hit if drawing.enabled(slot) else None
+        with Journal(output, sim, success=success) as journal:
             while sim.steps < slot.max_steps:
                 packet = dict(cameras=public_frames(sim, cameras, raw), robot=_proprioception(sim))
                 action = public_exchange(packet)
@@ -133,14 +143,21 @@ def replay_registered(slot, saved, native, output):
         raise ValueError("incomplete native evidence")
     issued, returned = ([json.loads(line) for line in (native / key).read_text().splitlines()]
                         for key in ("issued.jsonl", "returned.jsonl"))
-    checked_actions(issued, returned, count)
+    actions = checked_actions(issued, returned, count)
     output.mkdir()
     with open_slot(slot, config) as (sim, _, _):
-        judge = IndependentJudge(sim, slot.task)
-        proof = replay(native, sim, tolerance=TOLERANCES[slot.engine], expected_steps=count,
-                       observe=judge.observe, output=output, initial_folder=saved)
-        result = judge.finish(stop)
-        write_new(output / "measurements.json", judge.frames)
+        tolerance = TOLERANCES[slot.engine]
+        if drawing.enabled(slot):
+            proof, frames, result = drawing.replay_stroke(
+                sim, saved, native, output, stop=stop, actions=actions, returned=returned, tolerance=tolerance
+            )
+        else:
+            judge = IndependentJudge(sim, slot.task)
+            proof = replay(native, sim, tolerance=tolerance, expected_steps=count,
+                           observe=judge.observe, output=output, initial_folder=saved)
+            result = judge.finish(stop)
+            frames = judge.frames
+        write_new(output / "measurements.json", frames)
         write_new(output / "physical.json", dict(slot=slot, replay=proof, **result))
         return result
 

@@ -250,3 +250,20 @@ def test_flat_package_touching_carton_base_with_no_grid_gap(sign):
     roles = detect(_frame(carton, box, cap))
     assert set(roles) == {"cream_cheese", "orange_juice"}
     np.testing.assert_allclose(roles["cream_cheese"].top, [center, -0.225, 0.018], atol=0.003)
+
+
+def test_face_on_carton_needs_grasp_width_and_vertical_extent():
+    from cap_harness.vericap.programs.transfer_evidence import fit_tall_body
+    y,z = np.mgrid[-.026:.026:32j,-.104:-.061:24j]
+    part = Package("milk","carton",np.zeros(3),np.array([.002,.052]))
+    face = SimpleNamespace(xyz=np.stack((0*y+.027,y,z),axis=2))
+    assert fit_tall_body(face,part,np.zeros(3),"main",aperture=.053) is not None
+    for width in (.0, .02, .07, None):
+        assert fit_tall_body(face,part,np.zeros(3),"main",aperture=width) is None
+    face.xyz[:,:,2] = -.08
+    assert fit_tall_body(face,part,np.zeros(3),"main",aperture=.053) is None
+
+
+def test_dark_full_surface_is_not_an_open_basket():
+    top = _face((.6,.22),.14,(.153,.166),[146,51,66])
+    assert "basket" not in detect(_frame(top))

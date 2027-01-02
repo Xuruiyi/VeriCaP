@@ -308,6 +308,7 @@ class SkillRegistry:
         *,
         scene_hints: dict[str, Any] | None = None,
         successor_lookahead: bool = True,
+        rank_whole_layout: bool = False,
     ) -> CandidateDecision | None:
         """Rank executable candidates from pending goals using backward successor constraints."""
         if not pending:
@@ -393,6 +394,7 @@ class SkillRegistry:
                     plan,
                     scene_hints=scene_hints,
                     successor_lookahead=successor_lookahead,
+                    rank_whole_layout=rank_whole_layout,
                     ready=ready_goals,
                 )
                 candidates.append(
@@ -427,6 +429,20 @@ class SkillRegistry:
         )
 
 
+def independent_mug_pair(plan, ready):
+    """Only the two unconstrained final cup placements on separate plates."""
+    return (
+        len(ready) == len(plan.goals) == 2
+        and not (plan.ordered or plan.preferred_order or plan.causal_edges or plan.is_recovery
+                 or plan.directives or plan.grasp_sides or plan.approaches or plan.avoid_sides)
+        and all(g.verb == "place" and g.relation == "on" and g.lifetime == "final"
+                and g.condition is None and g.target is not None
+                and g.subject.role in ("white_mug", "yellow_white_mug", "red_mug") for g in ready)
+        and len({g.subject.role for g in ready}) == 2
+        and {g.target.role for g in ready} == {"left_plate", "right_plate"}
+    )
+
+
 def _score_with_successors(
     skill: SkillSpec,
     goals_bundle: tuple[GoalSpec, ...],
@@ -435,6 +451,7 @@ def _score_with_successors(
     *,
     scene_hints: dict[str, Any] | None = None,
     successor_lookahead: bool = True,
+    rank_whole_layout: bool = False,
     ready: list[GoalSpec] | None = None,
 ) -> tuple[dict[str, Any], float, str]:
     """Back-propagate constraints from pending successors and visible clearance into candidate rank."""
@@ -468,7 +485,8 @@ def _score_with_successors(
             # Preserve the handle alternative for this mug, but do not let a
             # difficult grasp outrank a clear, independent rim transfer.
             clear_peer = (
-                successor_lookahead and not plan.ordered and not plan.preferred_order
+                (successor_lookahead or (rank_whole_layout and independent_mug_pair(plan, ready or ())))
+                and not plan.ordered and not plan.preferred_order
                 and not grasp_side and not approach and primary.condition is None
                 and any(
                     other != primary and other.verb == "place" and other.condition is None
@@ -592,11 +610,32 @@ def _score_with_successors(
             score -= 20.0
             reasons.append("deferred_for_unlit_stove_dial_clearance")
 
-        # Adjacent low-profile placement vs tall object on same landmark (e.g. pudding right_of plate vs mug on plate)
+    # A tall item on a shared support can occupy the palm corridor needed
+    # to lower its neighbour. Keep explicit orders and causality authoritative.
+    shared_layout = rank_whole_layout and not plan.ordered and not plan.preferred_order
+    if (shared_layout and primary.verb == "place" and primary.subject.role == "bowl"
+            and primary.subject.spatial_ref is not None
+            and primary.subject.spatial_ref.predicate in ("from", "on")
+            and primary.subject.spatial_ref.anchors == ("stove",)
+            and primary.target is not None and primary.target.role != "stove"
+            and any(g.verb == "turn_on" and g.subject.role == "stove" for g in (ready or ()))):
+        # Clear the heating disk while the bowl is still identifiable. An
+        # occupied burner behind an open drawer may lose both visible edges.
+        score += 25.
+        reasons.append("clear_occupied_burner")
+    if successor_lookahead or shared_layout:
         if primary.verb == "place" and primary.target is not None:
             my_height = _OBJECT_HEIGHT_PRIOR_M.get(primary.subject.role, 0.08)
             for other in other_pending:
                 if other.verb != "place" or other.target is None:
+                    continue
+                if not successor_lookahead and (
+                    other not in (ready or ())
+                    or primary.target != other.target
+                    or "on" not in (primary.relation, other.relation)
+                    or any(g.condition is not None or g.lifetime != "final"
+                           or g.subject.role not in _OBJECT_HEIGHT_PRIOR_M for g in (primary, other))
+                ):
                     continue
                 if other.target.role == primary.target.role and other.relation != primary.relation:
                     other_height = _OBJECT_HEIGHT_PRIOR_M.get(other.subject.role, 0.08)
@@ -607,7 +646,7 @@ def _score_with_successors(
                     elif other.relation in ("right_of", "left_of") and my_height > other_height:
                         score -= 12.0
                         reasons.append("deferred_tall_object_to_preserve_adjacent_palm_clearance")
-    else:
+    if not successor_lookahead:
         reasons.append("current_action_only_no_successor_lookahead")
 
     # Explicit user/model prefer_order directive

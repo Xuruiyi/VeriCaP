@@ -204,7 +204,8 @@ def _rows(path):
 class Journal:
     """Preserve issued actions separately from returned raw states, even on interruption."""
 
-    def __init__(self, folder, sim):
+    def __init__(self, folder, sim, *, success=None):
+        self.success = success
         self.sim = sim
         self.folder = folder
         self.started = time.monotonic()
@@ -226,7 +227,10 @@ class Journal:
         row = dict(step=self.sim.steps + 1, action=self.sim.action(action).copy())
         _append(self.issued, row)
         result = self.sim.step(row["action"].copy())
-        _append(self.returned, dict(**row, state=self.sim.state()))
+        receipt = dict(**row, state=self.sim.state())
+        if self.success is not None:
+            receipt["native_success"] = self.success(result)
+        _append(self.returned, receipt)
         return result
 
 

@@ -17,6 +17,21 @@ def frame_from(points, color):
     return Frame(rgb, points, np.ones(points.shape[:2]))
 
 
+def test_lower_face_tracks_the_panel_not_the_handle_or_foreground():
+    from cap_harness.vericap.libero40.bowls import lower_face
+
+    x, z = np.mgrid[.54:.74:.002, .02:.058:.002]
+    y = np.full_like(x, -.164)
+    roof, bar = np.array([.64, -.26, .215]), np.array([.64, -.14, .037])
+    frame = frame_from(np.stack([x, y, z], axis=-1), [60, 50, 45])
+    initial = lower_face(frame, roof, bar)
+    assert initial == pytest.approx(-.164)
+    frame.xyz[:, :, 1] += .004
+    assert lower_face(frame, roof, bar) - initial == pytest.approx(.004)
+    frame.depth[:] = 0
+    assert lower_face(frame, roof, bar) is None
+
+
 def test_tilted_rim_rejects_background_and_recovers_depth_at_grasp():
     phase = np.linspace(0.2, 5.6, 170)
     local = 0.055 * np.column_stack((np.cos(phase), np.sin(phase), np.zeros(len(phase))))

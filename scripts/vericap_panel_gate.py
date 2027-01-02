@@ -161,8 +161,30 @@ def development_gate(report, *, qualification):
     return "PASS" if wins >= direct else "REVIEW_REQUIRED"
 
 
+def initial_stop(records):
+    """Return a proof of impossibility from settled initial slots only."""
+    misses = Counter()
+    for r in records:
+        if r["alerts"]:
+            return None  # Hard alerts require separate attribution.
+        if r["kind"] == "platform":
+            misses["Platform"] += r["passed"] is False
+        elif r["arm"] == "model" and r["strict"] is False:
+            misses[r["condition"]] += 1
+            if r["condition"] == "Single":
+                misses[r["axes"][0]] += 1
+    # Original 36–37 is still reviewable.
+    bounds = {"Original": (36, 40), "Single": LIMITS["Single"], "Combination": LIMITS["Combination"],
+              **dict.fromkeys(AXES, (7, 8)), "Platform": (10, 10)}
+    for group, (minimum, size) in bounds.items():
+        ceiling = size - misses[group]
+        if ceiling < minimum:
+            return dict(group=group, misses=misses[group], ceiling=ceiling, minimum=minimum)
+    return None
+
+
 def decide(lock, records, pairs, *, in_flight=None, unresolved=()):
-    """Only a complete ordered prefix can pass. Low scores never stop an initial run."""
+    """Only a complete ordered panel can pass, including when stopped early."""
     order = lock["execution_order"]
     if len(order) != 130 or len(records) > len(order):
         raise ValueError("wrong denominator")
@@ -225,9 +247,52 @@ def decide(lock, records, pairs, *, in_flight=None, unresolved=()):
 
 def confirm_development_gate(lock, decisions, receipt, receipt_sha256):
     """A signed successor review may confirm a gray band, never override another failure."""
-    qualification = lock["stage"] == "7-formal"
-    if not qualification and lock["stage"] != "5C-development-only":
+    if lock.get("development_route") == "operator-iteration-v1":
+        sizes = (1550, 1750)
+        if lock.get("schedule"):
+            from vericap_formal_roster import MIXED_COMPLETE, MIXED_FIRST, SCHEDULE
+            sizes = sum(MIXED_FIRST.values()), sum(MIXED_COMPLETE.values())
+            if (lock["schedule"] != SCHEDULE or receipt.get("schedule") != SCHEDULE
+                    or (lock["budget"]["model_slots"], lock["budget"]["complete_slots"]) != sizes
+                    or any(d.get("schedule") != SCHEDULE or d.get("roster_sha256") != lock["roster_sha256"]
+                           for d in decisions.values())):
+                raise ValueError("different mixed initial-state schedule")
+        fields = ("development_route", "stage", "candidate", "snapshot", "first_order", "iteration_sha256")
+        if (lock["stage"] != "7-formal" or not receipt_sha256
+                or receipt_sha256 != lock.get("operator_instruction_sha256")
+                or any(not lock.get(k) or lock[k] != receipt.get(k) for k in fields)
+                or (receipt.get("first"), receipt.get("complete")) != sizes
+                or not receipt.get("operator_instruction") or not receipt.get("prior_terminal_sha256")
+                or receipt.get("skip_success") is not True or receipt.get("per_execution_limit") != 3
+                or {"accepted_initial", "accepted_qualification_sha256"} & lock.keys()
+                or set(decisions) != {"main", "independent", "audit"}
+                or any(d.get("operator_instruction_sha256") != receipt_sha256
+                       or d.get("iteration_sha256") != lock["iteration_sha256"]
+                       or d.get("development_route") != lock["development_route"] for d in decisions.values())):
+            raise ValueError("unconfirmed versioned formal instruction")
+        return
+    if lock.get("development_route") == "operator-direct-v1":
+        # A separately reviewed instruction cancels this candidate's initial
+        # run. It cannot serve as a passing initial or qualification receipt.
+        if (lock["stage"] != "7-formal" or {"accepted_initial", "accepted_qualification_sha256"} & lock.keys()
+                or not receipt_sha256 or receipt_sha256 != lock.get("operator_instruction_sha256")
+                or receipt.get("development_route") != "operator-direct-v1"
+                or receipt.get("stage") != lock["stage"] or receipt.get("snapshot") != lock["snapshot"]
+                or receipt.get("candidate") != lock.get("candidate") or not receipt.get("operator_instruction")
+                or receipt.get("initial_status") != "CANCELLED_BY_OPERATOR" or receipt.get("initial_terminal") != 0
+                or receipt.get("first_order") != lock["first_order"]
+                or (receipt.get("first"), receipt.get("complete")) != (1550, 1750)
+                or set(decisions) != {"main", "independent", "audit"}
+                or any(d.get("operator_instruction_sha256") != receipt_sha256
+                       or d.get("development_route") != "operator-direct-v1" for d in decisions.values())):
+            raise ValueError("unconfirmed direct formal instruction")
+        return
+    direct_initial = lock["stage"] == "7-formal" and lock.get("development_route") == "initial-130-v1"
+    qualification = lock["stage"] == "7-formal" and not direct_initial
+    if not (qualification or direct_initial) and lock["stage"] != "5C-development-only":
         raise ValueError("wrong successor stage")
+    if direct_initial and ("accepted_qualification_sha256" in lock or not lock.get("accepted_initial")):
+        raise ValueError("ambiguous or missing initial evidence")
     expected = (lock["accepted_qualification_sha256"] if qualification
                 else lock["accepted_initial"]["receipt_sha256"])
     if not expected or expected != receipt_sha256 or receipt["snapshot"] != lock["snapshot"]:
@@ -262,7 +327,7 @@ def check_reviews(lock, registration, decisions, *, receipt=None, receipt_sha256
                 or decision["decision"] != "READY" or decision["blocking_issues"] != []
                 or decision["stage"] != lock["stage"] or decision["registration_sha256"] != registration
                 or decision["reviewer_model"] != "gpt-6.3-astra"
-                or decision["reviewer_effort"] != ("persistent" if role == "main" else "xhigh")
+                or decision["reviewer_effort"] != ("xhigh" if role == "main" else "high")
                 or any(decision[k] != lock[k] for k in (
                     "snapshot", "host_sha256", "actor", "channel", "exposure_sha256", "budget",
                     "ledger", "panel_dir", "operator_key_sha256", "evidence_sha256"

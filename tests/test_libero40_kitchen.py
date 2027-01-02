@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from cap_harness.vericap.libero40 import groceries
 from cap_harness.vericap.libero40.kitchen import cup_to_plate
 from cap_harness.vericap.libero40.kitchen_book import caddy
 from cap_harness.vericap.libero40.kitchen_common import pinch
@@ -151,8 +152,38 @@ def test_knob_and_burner_frame_follow_a_visible_dial():
     assert stove.yaw == pytest.approx(yaw, abs=0.01)
     assert stove.burner == pytest.approx([0.474, -0.172, 0.017], abs=0.002)
     assert scene.lit(stove.burner)
+    assert scene.turned_bar_yaw(stove) % np.pi == pytest.approx(yaw, abs=.01)
+    opening = Frame(frame.rgb.copy(), frame.xyz.copy(), frame.depth.copy())
+    z[coil & (x < .486)] += .12
+    with pytest.raises(Unresolved):
+        Scene(frame).stove()
+    assert Scene(frame).stove(before_pull=opening).burner == pytest.approx(stove.burner)
+    z[coil & (x >= .486)] += .12
+    with pytest.raises(Unresolved):
+        Scene(frame).stove(before_pull=opening)
+    z[coil] -= .12
     frame.rgb[coil] = 115
+    with pytest.raises(Unresolved, match="unlit"):
+        Scene(frame).turned_bar_yaw(stove)
     assert not Scene(frame).lit(stove.burner)
+
+
+def test_plate_interferes_only_with_a_low_drawer_crossing_its_rim():
+    from cap_harness.vericap.programs.geometry import drawer_plate_clearance
+
+    frame = plain_table()
+    x, y, z = frame.xyz.transpose(2, 0, 1)
+    edge = abs(np.hypot(x - .51, y - .02) - .065) < .003
+    frame.rgb[edge] = [180, 120, 115]
+    z[edge] = .008
+    panel = (abs(y + .114) < .0015) & (abs(x - .51) < .1)
+    z[panel] = .004
+    handle = np.array([.51, -.09, .038])
+    roof = np.array([.51, -.2, .21])
+    assert drawer_plate_clearance(Scene(frame), roof, handle, 1, .17) < 0
+    assert drawer_plate_clearance(Scene(frame), roof, handle, 1, .05) is None
+    z[panel] += .017
+    assert drawer_plate_clearance(Scene(frame), roof, handle, 1, .17) > .01
 
 
 def test_recover_slope_without_using_the_high_stop_block():
@@ -166,6 +197,19 @@ def test_recover_slope_without_using_the_high_stop_block():
     rack = Scene(frame).rack()
     assert rack.slope == pytest.approx(-0.562, abs=0.004)
     assert rack.center == pytest.approx([0.4, -0.225, 0.26], abs=0.002)
+
+
+def test_duplicate_bottle_requires_both_prior_contact_and_separate_bin(monkeypatch):
+    base = np.array([.31, .12, .14])
+    basket = groceries.Package("basket", "bin", np.array([.64, .21, .13]), np.array([.15, .15]))
+    bottle = groceries.Package("ketchup", "bottle", base.copy(), np.array([.03, .03]))
+    other = groceries.Package("ketchup", "bottle", basket.top.copy(), bottle.span)
+    monkeypatch.setattr(groceries, "_classified", lambda _: {"ketchup": [other, bottle]})
+    assert groceries.detect(None) == {}
+    assert groceries.stationary_bottle(None, "ketchup", base, basket) is bottle
+    assert groceries.stationary_bottle(None, "ketchup", base + [.01, 0., 0.], basket) is None
+    other.top[:] = base
+    assert groceries.stationary_bottle(None, "ketchup", base, basket) is None
 
 
 def test_book_and_inner_walls_determine_rear_bay_pose():

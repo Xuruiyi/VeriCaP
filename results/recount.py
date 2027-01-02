@@ -154,9 +154,28 @@ def recount_pairs(folder):
     return totals
 
 
+def recount_formal():
+    with (ROOT / "formal" / "per-slot.csv").open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    check([int(r["slot"]) for r in rows] == list(range(1, 368)), "invalid formal slot sequence")
+    outcomes = Counter((r["outcome"], r["reason"]) for r in rows)
+    expected = {("pass", ""): 357, ("fail", "zero_actions"): 5,
+                ("fail", "release"): 3, ("fail", "support"): 2}
+    check(outcomes == expected, "formal outcome mismatch")
+    for row in rows:
+        steps = int(row["steps"])
+        check(steps >= 0 and (steps == 0) == (row["reason"] == "zero_actions"), "invalid steps")
+        check(int(row["attempts"]) >= 1, "missing scored attempt")
+    passed = outcomes["pass", ""]
+    first = sum(r["outcome"] == "pass" and r["attempts"] == "1" for r in rows)
+    check(first == 241, "formal first-attempt count mismatch")
+    print(f"LIBERO-Pro (interim) {passed}/{len(rows)}  {passed / len(rows):.1%}")
+
+
 if __name__ == "__main__":
     import importlib.util
 
+    recount_formal()
     integrated = recount(ROOT / "cdef7db")
     arms = recount_pairs(ROOT / "familiar")
     print("Verified 250 independent replay episodes (150 three-panel + 100 familiar paired).")

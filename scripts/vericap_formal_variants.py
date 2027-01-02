@@ -358,10 +358,21 @@ def recipe(index, axes, level, *, revision="v2"):
     name = ORIGINAL_40_CASES[index]
     high = level == 2
     text, goals = parsed.language, parsed.goal_predicates
-    if revision not in ("v2", "v3") or (revision == "v3" and len(axes) != 1):
+    # Alternate single-axis settings compose at their registered intensity
+    # when neither axis changes the task or its target roles.
+    # v5 is confined to the four intensity/axis cells left without an
+    # independent match after dev29. It never replaces the v2 task goals.
+    if (revision not in ("v2", "v3", "v4", "v5")
+            or (revision == "v3" and (not axes or (len(axes) == 2 and "Task" in axes)))
+            or (revision == "v4" and list(axes) != ["Position"])
+            or (revision == "v5" and not (
+                (high and set(axes) == {"Semantic", "Task"})
+                or (not high and set(axes) in ({"Semantic"}, {"Position", "Task"},
+                                              {"Position", "Environment"}))
+            ))):
         raise ValueError("unsupported development revision")
     alternative = revision == "v3"
-    changes = {"revision": revision} if alternative else {}
+    changes = {"revision": revision} if revision != "v2" else {}
     if "Task" in axes:
         text, goals = (_new_task if alternative else _task)(name, parsed, high)
         targets = list(dict.fromkeys(x for g in goals for x in g[1:]))
@@ -371,6 +382,8 @@ def recipe(index, axes, level, *, revision="v2"):
     if "Position" in axes:
         instance, role, region = _position(parsed, goals)
         sign = -1 if region in {"between_plate_ramekin_region", "next_to_plate_region"} else 1
+        if revision in ("v4", "v5"):
+            sign = -sign
         changes.update(
             region=region,
             shift_mm=[0, 18 if high else 9] if alternative else [sign * (18 if high else 9), 0],
@@ -384,7 +397,12 @@ def recipe(index, axes, level, *, revision="v2"):
                 raise ValueError("articulated enlargement is not registered")
             changes["scale"] = 1.053 if high else 1.027
     if "Semantic" in axes:
-        changes["paraphrase"] = (_new_semantic if alternative else _paraphrase)(text, high)
+        if revision == "v5" and not high:
+            changes["paraphrase"], count = re.subn(r"\bplace\b", "move", _paraphrase(text, False))
+            if not count:
+                raise ValueError("no placement verb to rephrase")
+        else:
+            changes["paraphrase"] = (_new_semantic if alternative or revision == "v5" else _paraphrase)(text, high)
     if "Environment" in axes:
         changes.update(
             camera="agentview", camera_dx_mm=(-1 if alternative else 1) * (21 if high else 11)

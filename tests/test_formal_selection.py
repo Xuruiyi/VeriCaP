@@ -31,6 +31,7 @@ from vericap_selection_score import (
     refusal,
     statistic,
 )
+from vericap_stage5_preflight import verify_order_binding
 
 from cap_harness.validation.evaluators.bddl_declarations import parse_bddl_text
 from cap_harness.vericap.programs.recovery_audit import verified_variant_digest
@@ -112,6 +113,25 @@ def test_successor_replaces_true_goal_and_registers_stage_order(tmp_path):
     parsed = parse_bddl_text((tmp_path / v["bddl_relpath"]).read_text())
     assert parsed.language == v["instruction"] and decl["native_goal"] == item["goals"]
     assert v["design_obligations"]["order"] == ["placed_fruit_1", "placed_can_1"]
+    assert v["required_order"] == v["design_obligations"]["required_order"] == item["goals"]
+    verify_order_binding(v, decl)
+    verified_variant_digest(v)
+    for field in ("outer", "inner", "both", "stage"):
+        bad = deepcopy(v)
+        if field == "inner":
+            del bad["design_obligations"]["required_order"]
+        elif field == "outer":
+            del bad["required_order"]
+        elif field == "both":
+            bad["required_order"].reverse()
+            bad["design_obligations"]["required_order"].reverse()
+        else:
+            bad["design_obligations"]["order"].reverse()
+        with pytest.raises(ValueError, match="order"):
+            verify_order_binding(bad, decl)
+    legacy = deepcopy(v)
+    del legacy["required_order"], legacy["design_obligations"]["required_order"]
+    verify_order_binding(legacy, decl)
     with pytest.raises(ValueError, match="intervention"):
         verified_variant_digest(dict(v, instruction="other"))
     with pytest.raises(ValueError, match="invalid successor"):

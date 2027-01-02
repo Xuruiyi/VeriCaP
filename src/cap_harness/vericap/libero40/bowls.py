@@ -9,12 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.spatial import ConvexHull
 from scipy.spatial.transform import Rotation
 
 from .bowls_reacquire import acquire_pair, detections, displaced_receiver, right_and_place
 from .bowls_vision import cabinet, choose_bowl, find_plate, find_stove, rail, rims
 from .experience import RIM_SLIP_M
-from .motion import cartesian_path, down, release_for_retreat
+from .finger_sweep import _FINGER, _PAD
+from .motion import cartesian_path, down, kinematics, link_transforms, release_for_retreat
 
 PROGRAMS = {
     8: ("only", "bottom_and_close"),
@@ -53,6 +55,7 @@ class Transfer:
     entry_offset: float = 0.0
     staging_height: float = 0.0
     rail_setback: float = 0.0
+    side_entry: tuple[float, float] | None = None
 
     @property
     def approach(self):
@@ -60,10 +63,14 @@ class Transfer:
 
     @property
     def transit(self):
+        if self.side_entry is not None:
+            return np.r_[self.release[:2]+self.side_entry, self.high]
         return np.r_[self.release[0], self.release[1] - self.entry_offset, self.high]
 
     @property
     def descent(self):
+        if self.side_entry is not None:
+            return (self.release + np.r_[self.side_entry, 0.], self.release)
         if self.staging_height:
             # Clear the front lip before crossing, then lower into the seat.
             high = self.release + self.staging_height * _Z
@@ -110,7 +117,8 @@ def _reachable(bot, transfer):
     return True
 
 
-def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0, accept=None, transit_floor=0.0, grip_depth=0.009):
+def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0, accept=None,
+          transit_floor=0.0, grip_depth=0.009, drawer_exit=None, side_entry=None):
     src = _nearby(frame, rim.center, bot.p)
     dst = _nearby(frame, target, bot.p)
     # The destination specifies a bottom height. The exposed lip is about
@@ -118,13 +126,23 @@ def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0, ac
     angles = [90, -90, 135, 45, -135, -45, 180, 0]
     if facing:
         angles.sort(key=lambda angle: -facing * np.sin(np.radians(angle)))
+    grasps = [(angle, .010) for angle in angles]
+    if drawer_exit is not None:
+        # Between a drawer wall and a rim the free arc can be narrower
+        # than the default 45 degree spacing. Also try a more inset pinch.
+        grasps.extend((angle, inset) for inset in (.010, .015)
+                      for angle in np.arange(-177.5, 180., 5.))
+        # Fill the gaps only after the original order. Reach and jaw clearance
+        # can overlap over less than five degrees near the arm's outer limit.
+        grasps.extend((angle, inset) for inset in (.010, .015)
+                      for angle in range(-175, 180, 5) if inset != .010 or angle not in angles)
     candidates = []
-    for angle in angles:
+    for angle, inset in grasps:
         yaw = np.radians(angle)
         radial = np.array([np.cos(yaw), np.sin(yaw)])
         if avoid is not None and radial @ avoid > 0.99:
             continue
-        offset = (rim.radius - 0.010) * radial
+        offset = (rim.radius - inset) * radial
         xy = rim.center[:2] + offset
         grip = np.r_[xy, rim.height_at(xy) - grip_depth]
         # Symmetric finger order keeps the wrist close to the home roll.
@@ -132,9 +150,19 @@ def _plan(bot, frame, rim, target, *, facing=0, avoid=None, entry_offset=0.0, ac
         nominal = target + np.r_[offset, 0.051 + grip[2] - rim.center[2]]
         high = max(0.225, grip[2] + 0.077, nominal[2] + 0.088, transit_floor)
         release = nominal + RIM_SLIP_M * _Z
-        risk = _hand_risk(src, grip, R) + _hand_risk(dst, release, R)
-        candidates.append(Transfer(R, grip, release, high, risk, entry_offset))
+        risk = _hand_risk(src, grip, R)
+        if drawer_exit is not None:
+            if risk:
+                continue
+            if _hand_risk(dst, release, R):
+                release = release + drawer_exit
+        risk += _hand_risk(dst, release, R)
+        if drawer_exit is not None and risk:
+            continue
+        candidates.append(Transfer(R, grip, release, high, risk, entry_offset, side_entry=side_entry))
     for plan in sorted(candidates, key=lambda item: item.risk):
+        if drawer_exit is not None and not _rail_clear(src, plan.grip, plan.approach, plan.R):
+            continue
         if _reachable(bot, plan) and (accept is None or accept(plan)):
             return plan
     return None
@@ -148,14 +176,14 @@ def _move(bot, p, R, **kwargs):
 
 
 def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None, accept=None,
-             on_lift=None, transit_floor=0.0, on_transit=None):
+             on_lift=None, transit_floor=0.0, on_transit=None, drawer_exit=None, side_entry=None):
     """Preflight the whole path, then lift vertically before horizontal transit."""
     avoid = None
     grip_depth = 0.009
     for attempt in range(2):
         plan = _plan(
             bot, frame, rim, target, facing=facing, avoid=avoid, entry_offset=entry_offset,
-            accept=accept, transit_floor=transit_floor, grip_depth=grip_depth,
+            accept=accept, transit_floor=transit_floor, grip_depth=grip_depth, drawer_exit=drawer_exit, side_entry=side_entry,
         )
         if plan is None:
             bot.event("rim_route_unavailable", rim=rim.center, target=target)
@@ -235,7 +263,98 @@ def transfer(bot, frame, rim, target, *, facing=0, entry_offset=0.0, plate=None,
     return True
 
 
-def _open_drawer(bot, roof, handle, level):
+def _rail_clear(points, touch, pre, rotation):
+    """Sweep the open jaws past adjacent pulls, including the finger shoulders."""
+    local = (points - touch) @ rotation
+    delta = (pre - touch) @ rotation
+    for sign in (-1., 1.):
+        for piece in (_FINGER, _PAD):
+            finger = (piece + [0., .040, 0.]) * [sign, sign, 1.]
+            eq = ConvexHull(np.vstack([finger, finger + delta])).equations
+            if ((local @ eq[:, :3].T + eq[:, 3]) <= .001).all(axis=1).any():
+                return False
+    return True
+
+
+def oblique_pull_path(bot, frame, handle, axis):
+    """Find a reachable side grip, straight pull and empty retreat in rail coordinates."""
+    tangent = np.array([axis[1], -axis[0], 0.])
+    yaw = np.arctan2(-axis[0], axis[1])
+    points = frame.xyz[(frame.depth > 0) & (np.linalg.norm(frame.xyz - handle, axis=2) < .16)]
+    if not len(points):
+        return None
+    # The wrist moves ahead of the drawer. The fingers can clear the bar
+    # while the back of the hand sweeps a low dish or box off the table.
+    front = (frame.xyz - handle) @ axis
+    near = ((front > .025) & (front < .48) & (frame.depth > 0)
+            & (abs((frame.xyz - handle) @ tangent) < .42) & (frame.xyz[:, :, 2] > 0.))
+    obstacles = frame.xyz[near]
+    for bias in (0., 18., 30., 36., 42.):
+        swivel = yaw + np.copysign(np.radians(bias), axis[0])
+        R = Rotation.from_euler("ZX", [swivel, -np.pi / 2]).as_matrix() @ down(np.pi / 2)
+        raised = Rotation.from_euler("ZX", [swivel, np.radians(-76.)]).as_matrix() @ down(np.pi / 2)
+        for offset in (0., -.014):
+            touch = handle + offset * tangent - .001 * axis
+            pre = touch + .080 * axis + .008 * _Z
+            if not _rail_clear(points, touch, pre, R):
+                continue
+            pull = touch + .152 * axis
+            clear = pull + .037 * axis - .026 * tangent
+            up = clear - .036 * tangent + .15 * _Z
+            targets = (pre + .105 * _Z, pre, touch, pull, clear, up)
+            p, r, q = bot.p, bot.R, bot.q
+            for i, target in enumerate(targets):
+                orientation = R if i < 3 else raised
+                path = cartesian_path(p, r, q, target, orientation)
+                if path is None or (i >= 3 and not _pull_clear(obstacles, path)):
+                    break
+                p, r, q = target, orientation, path[-1]
+            else:
+                return R, raised, targets
+    return None
+
+
+def _pull_clear(points, path):
+    for q in path:
+        wrist = link_transforms(q)[0][-1]
+        if np.any(np.linalg.norm(points - wrist, axis=1) < .080):
+            return False
+        pos, rotation, _ = kinematics(q)
+        local = (points - pos) @ rotation
+        if np.any(np.all((local > [-.034, -.106, -.125]) & (local < [.034, .103, -.029]), axis=1)):
+            return False
+    return True
+
+
+def pull_oblique(bot, plan, axis, level):
+    R, raised, (high, pre, touch, pull, clear, up) = plan
+    empty = bot.width
+    for target in (high, pre, touch):
+        if not _move(bot, target, R, speed=.006):
+            return False
+    width = bot.close()
+    start = bot.p.copy()
+    bot.move(pull, raised, speed=.004, tol=.002, max_steps=170)
+    bot.event("drawer_pull", level=level, axis=axis, width_start=width, width_end=bot.width,
+              travel=(bot.p - start) @ axis)
+    if not release_for_retreat(bot, empty=empty):
+        return False
+    return _move(bot, clear, raised, speed=.005) and _move(bot, up, raised, speed=.006)
+
+
+def lower_face(frame, roof, lower):
+    """Measure the exposed front to either side of the handle in the fixed camera."""
+    x, y, z = frame.xyz.transpose(2, 0, 1)
+    side = abs(x - roof[0])
+    front = ((side > .052) & (side < .115) & (abs(z - lower[2]) < .023)
+             & (abs(y - (lower[1] - .024)) < .017) & (frame.depth > 0))
+    points = y[front]
+    if len(points) < 50 or np.ptp(z[front]) < .021 or np.ptp(np.quantile(points, [.1, .9])) > .003:
+        return None
+    return float(np.median(points))
+
+
+def _open_drawer(bot, roof, handle, level, *, check_lower=None):
     """Close around the bar along its short vertical axis. Move along the rail."""
     axis = np.array([0.0, 1.0, 0.0])
     R = Rotation.from_euler("x", -83.0, degrees=True).as_matrix() @ down(np.pi / 2)
@@ -247,6 +366,13 @@ def _open_drawer(bot, roof, handle, level):
             return None
     width = bot.close()
     start = bot.p.copy()
+    if check_lower is not None:
+        # An adjacent drawer can follow a correctly grasped rail. Check a
+        # short displacement before the lower front reaches other objects.
+        reached = bot.move(start + .005 * axis, R, speed=.001, tol=.001, max_steps=18)
+        if not reached or not check_lower(bot.observe()):
+            bot.open()
+            return None
     bot.move(touch + 0.171 * axis, R, speed=0.004, tol=0.002, max_steps=95)
     motion = (bot.p - start) @ axis
     bot.event("drawer_pull", level=level, width_start=width, width_end=bot.width, travel=motion)
@@ -268,6 +394,82 @@ def _drawer_target(handle, closed_handle, roof, facing):
     front = handle[1] - 0.026 * facing
     back = closed_handle[1] - 0.012 * facing
     return np.array([roof[0], (front + back) / 2, handle[2] + 0.031])
+
+
+@dataclass(frozen=True)
+class DrawerLip:
+    """Empty drawer's visible inner face relative to the moving rail."""
+
+    rail: np.ndarray
+    facing: int
+    depth: float
+    radius: float
+
+    @classmethod
+    def measure(cls, frame, handle, facing, rim, target):
+        if facing not in (-1, 1) or not np.isfinite(handle).all() or not (0 < rim.radius < .10):
+            return None
+        x, y, z = frame.xyz.transpose(2, 0, 1)
+        inward = facing * (handle[1] - y)
+        band = ((abs(x - target[0]) < rim.radius + .015)
+                & (inward > .010) & (inward < .052)
+                & (z > handle[2] + .018) & (z < handle[2] + .050))
+        if band.sum() < 60 or np.ptp(x[band]) < 1.5 * rim.radius:
+            return None
+        # The band must cross the intended centerline. An isolated cluster
+        # at one end does not locate the wall across the payload.
+        lo, hi = np.quantile(x[band], [.05, .95])
+        if lo > target[0] - .5 * rim.radius or hi < target[0] + .5 * rim.radius:
+            return None
+        return cls(np.array(handle, copy=True), facing, float(np.quantile(inward[band], .98)), rim.radius)
+
+    def clearance(self, rail, center, radius):
+        return float(self.facing * (rail[1] - center[1]) - self.depth - radius)
+
+    def landing(self, target, closed):
+        """Leave space for outward drift while retaining the rear clearance."""
+        corrected = target.copy()
+        need = .014 - self.clearance(self.rail, target, self.radius)
+        rear = self.facing * (target[1] - closed[1]) + .012 - self.radius
+        corrected[1] -= self.facing * max(0., min(need, rear - .004))
+        return corrected
+
+    def bounded_shift(self, target, closed, correction):
+        """Keep lift compensation inside the selected landing corridor."""
+        front = self.clearance(self.rail, target, self.radius)
+        rear = self.facing * (target[1] - closed[1]) + .012 - self.radius
+        delta = correction.copy()
+        outward = self.facing * correction[1]
+        delta[1] = self.facing * np.clip(outward, -max(0., rear - .004), max(0., front - .014))
+        return delta
+
+    def lower_over_visible_floor(self, frame, target):
+        """Reduce the free fall only over a broad, level patch inside this drawer."""
+        import cv2
+
+        x, y, z = frame.xyz.transpose(2, 0, 1)
+        band = ((abs(x - target[0]) < self.radius / 2) & (abs(y - target[1]) < self.radius / 2)
+                & (z > self.rail[2] - .040) & (z < self.rail[2] - .010))
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(band.astype(np.uint8), connectivity=8)
+        if count < 2:
+            return target
+        group = 1 + int(stats[1:, cv2.CC_STAT_AREA].argmax())
+        patch = labels == group
+        if (patch.sum() < 100 or np.ptp(z[band]) >= .003
+                or min(np.ptp(x[patch]), np.ptp(y[patch])) < .5 * self.radius):
+            return target
+        goal = target.copy()
+        goal[2] = min(target[2], max(self.rail[2], float(np.median(z[patch])) + .024))
+        return goal
+
+    def released_clearance(self, rail, placed):
+        # Refit the exposed rail, never the now occupied wall band.
+        if (rail is None or not np.isfinite(rail).all()
+                or np.linalg.norm(rail - self.rail) > .008
+                or not np.isfinite(placed.center).all()
+                or not abs(placed.radius - self.radius) <= .004):
+            return None
+        return self.clearance(rail, placed.center, max(self.radius, placed.radius))
 
 
 def _bottom_entry(handle, closed, roof, radius):

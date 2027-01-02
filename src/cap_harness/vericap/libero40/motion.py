@@ -168,11 +168,13 @@ def check_open_for_retreat(bot, *, empty, loaded):
     return ok
 
 
-def release_for_retreat(bot, *, empty, ticks=None):
+def release_for_retreat(bot, *, empty, ticks=None, settle=False):
     """Shared release for transport primitives, including non-Robot adapters."""
     loaded = getattr(bot, "width", None)
     try:
-        if ticks is None:
+        if settle:
+            bot.open(ticks, settle=True)
+        elif ticks is None:
             bot.open()
         else:
             bot.open(ticks)
@@ -252,22 +254,36 @@ class Robot:
             self.step(reference)
         self.event("hold", ticks=n, p=self.p, width=self.width)
 
-    def _jaw(self, grip, n):
+    def _jaw(self, grip, n, *, settle=False):
         if n < 1:
             raise ValueError("jaw pulses must be positive")
         reference = self.q.copy()
+        loaded = self.width
         for _ in range(n):
+            previous = self.width
             self.step(reference, grip)
+        if settle:
+            # Complete a still-moving opening in place. Never retry a failed
+            # withdrawal check, move the wrist, or force a stalled finger.
+            empty = _aperture(self.empty_opening)
+            for _ in range(6):
+                if (empty is None or empty < .90 or _aperture(loaded) is None
+                        or not max(.90, loaded + .05) <= self.width < empty - .075
+                        or not self.width > previous or self.steps >= self.limit):
+                    break
+                previous = self.width
+                self.step(reference, grip)
+                n += 1
         self.event("open" if grip else "close", width=self.width, p=self.p, ticks=n)
         return self.width
 
-    def open(self, n=16):
+    def open(self, n=16, *, settle=False):
         if self.grip == 1.0:
             return self._jaw(1.0, n)
         before = self.width
         self.release_pending = True
         try:
-            width = self._jaw(1.0, n)
+            width = self._jaw(1.0, n, settle=settle)
             if not check_open_for_retreat(self, empty=self.empty_opening, loaded=before):
                 raise ReleaseUnconfirmed("jaw did not reopen from measured load")
             self.release_verified_at = self.steps

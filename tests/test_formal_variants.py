@@ -38,6 +38,24 @@ def public_registry():
     pytest.importorskip("libero")
 
 
+def test_dev30_supplement_preserves_nonselected_components():
+    old = recipe(6, ["Semantic"], 1)
+    new = recipe(6, ["Semantic"], 1, revision="v5")
+    assert "move " in new["paraphrase"]
+    assert new["paraphrase"] == old["paraphrase"].replace("place ", "move ")
+    for axes in (["Position", "Task"], ["Position", "Environment"]):
+        old = recipe(6, axes, 1)
+        new = recipe(6, axes, 1, revision="v5")
+        assert new == dict(old, revision="v5", shift_mm=[-old["shift_mm"][0], 0])
+    axes = ["Semantic", "Task"]
+    old, new = recipe(6, axes, 2), recipe(6, axes, 2, revision="v5")
+    assert old["task_replacement"] == new["task_replacement"]
+    assert old["paraphrase"] != new["paraphrase"]
+    for axes, level in ((["Position"], 1), (["Semantic"], 2), (["Object", "Task"], 1)):
+        with pytest.raises(ValueError, match="unsupported"):
+            recipe(6, axes, level, revision="v5")
+
+
 def _bundle(tmp_path, index, axes, level):
     from libero.envs.bddl_utils import robosuite_parse_problem
 
@@ -146,6 +164,24 @@ def test_joint_geometry_must_match_task(tmp_path, index, expected):
         verify_fixture_scale(meta, {"geometry_scale": evidence})
 
 
+def test_scaled_offset_box_moves_independently_of_its_inertial_frame():
+    import mujoco
+
+    model = mujoco.MjModel.from_xml_string("""
+    <mujoco><worldbody><body name="part_main" pos=".1 .2 .3"><freejoint/>
+      <geom type="box" size=".03 .04 .05" pos="0 0 -.01" quat=".5 -.5 .5 .5"/>
+    </body></worldbody></mujoco>""")
+    data = mujoco.MjData(model)
+    mujoco.mj_fwdPosition(model, data)
+    assert model.geom_sameframe[0] == mujoco.mjtSameFrame.mjSAMEFRAME_INERTIA
+    before = data.xipos.copy(), model.body_mass.copy(), model.body_inertia.copy()
+    scale_geometry(model, dict(scale_object="part", scale_xyz=[1.5] * 3), [])
+    mujoco.mj_fwdPosition(model, data)
+    np.testing.assert_allclose(data.geom_xpos[0], [.1, .2, .285], atol=1e-12)
+    for previous, current in zip(before, (data.xipos, model.body_mass, model.body_inertia), strict=True):
+        np.testing.assert_array_equal(previous, current)
+
+
 def test_free_body_ignores_unnamed_geometries_and_rejects_shared_mesh():
     import mujoco
 
@@ -222,3 +258,37 @@ def test_public_instruction_cannot_switch_sibling_or_drop_item(tmp_path):
         check_goals(
             parsed, native, dict(meta, instruction="put the white mug on the right plate"), decl
         )
+
+
+@pytest.mark.parametrize("factor", [.99, .98])
+def test_sliding_drawer_scale_preserves_assembly_height(factor):
+    from vericap_formal_variants_audit import _asset
+
+    original = _asset("wooden_cabinet", ("wooden_cabinet_1",), True)
+    model = deepcopy(original)
+    joint = "wooden_cabinet_1_middle_level"
+    name = "wooden_cabinet_1_cabinet_middle"
+    target = model.body(name).id
+    result = scale_geometry(model, dict(scale_object="wooden_cabinet_1", scale_joint=joint,
+                                        scale_body=name, scale_xyz=[factor] * 3),
+                            [("open", "wooden_cabinet_1_middle_region")])
+    pivot = np.array(result["scale_center_body"])
+    center = original.bvh_aabb[original.body_bvhadr[target], 2]
+    assert pivot == pytest.approx([0., 0., center])
+    owned = model.geom_bodyid == target
+    np.testing.assert_allclose(model.geom_pos[owned], pivot + (original.geom_pos[owned] - pivot) * factor)
+    for key in ("geom_pos", "geom_size", "geom_aabb"):
+        np.testing.assert_array_equal(getattr(model, key)[~owned], getattr(original, key)[~owned])
+    np.testing.assert_array_equal(model.body_mass, original.body_mass)
+    np.testing.assert_array_equal(model.body_inertia, original.body_inertia)
+    nodes = slice(model.body_bvhadr[target], model.body_bvhadr[target] + model.body_bvhnum[target])
+    np.testing.assert_allclose(model.bvh_aabb[nodes, :3], pivot + (original.bvh_aabb[nodes, :3] - pivot) * factor)
+    np.testing.assert_allclose(model.bvh_aabb[nodes, 3:], original.bvh_aabb[nodes, 3:] * factor)
+
+    def limits(level):
+        body = model.body("wooden_cabinet_1_cabinet_" + level).id
+        z, h = model.bvh_aabb[model.body_bvhadr[body], [2, 5]]
+        return z - h, z + h
+
+    assert limits("bottom")[1] < limits("middle")[0]
+    assert limits("middle")[1] < limits("top")[0]

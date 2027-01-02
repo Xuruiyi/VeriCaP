@@ -76,12 +76,16 @@ def activate(bot, stove):
         raise Unresolved("unlit burner")
 
 
-def kettle(bot, pot, landing, table):
+def kettle(bot, pot, landing, table, *, prior=None):
     cap, grip = pot
     start = grip - [0.0, 0.0, 0.009]
     end = start + landing - np.r_[cap[:2], table]
     end[2] += 0.010
     height = end[2] + 0.090
+    if prior is not None:
+        # Clear the previously measured lid throughout transit, including the
+        # hanging load below the pinch. Use the ordered-transfer carry margin.
+        height = max(height, float(np.max(prior[:, 2])) + start[2] - table + .050)
     poses = [above(start, start[2] + 0.093), start, above(start, height), above(end, height), end]
     for yaw in (0.0, OPEN_X):
         for pitch, reach in ((22.0, 9.0), (19.0, 17.0), (29.0, 17.0), (18.0, 26.0)):
@@ -89,7 +93,7 @@ def kettle(bot, pot, landing, table):
             # Correct the repeatable tip of a hanging load before descending.
             final = turn("x", 43.0) @ down(yaw)
             if route(bot, [(pt, R if i < 3 else final) for i, pt in enumerate(poses)]):
-                transfer(bot, start, end, R, height, approach=0.093, final=final)
+                transfer(bot, start, end, R, height, approach=0.093, final=final, pot_support=landing, prior=prior)
                 return
     raise Unresolved("pot reach")
 

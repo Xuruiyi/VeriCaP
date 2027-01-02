@@ -1,6 +1,10 @@
 # Simulation Results
 
-Every rollout reported here is evaluated by resetting an isolated simulator process to the exact initial state $s_0$, replaying the exact issued 20 Hz control sequence, and verifying terminal goal satisfaction, +10-tick post-stop stability, clean release and physical support ($\ge 50\%$ direct target-surface weight support), and continuous protection of required relations.
+**[LIBERO-Pro interim formal evaluation](formal/README.md)** · 97.3% (357 of 367 completed trials). The cumulative result includes retests on known layouts and counts each trial once.
+
+## Completed studies
+
+Every rollout in the following studies is evaluated by resetting an isolated simulator process to the exact initial state $s_0$, replaying the exact issued 20 Hz control sequence, and verifying terminal goal satisfaction, +10-tick post-stop stability, clean release and physical support ($\ge 50\%$ direct target-surface weight support), and continuous protection of required relations.
 
 | Benchmark / Panel | Independent Pass Rate | Protection Breaches | Verification Scope | Report |
 | --- | ---: | ---: | --- | --- |
@@ -17,6 +21,8 @@ Run the zero-dependency recount script from the repository root (Python 3.10+, n
 python3 results/recount.py
 ```
 
-`results/recount.py` verifies:
+`results/recount.py` checks the following records.
+
+- The **367** LIBERO-Pro slots, including the outcomes and failure categories for the reported attempts.
 - All **250** archived three-panel & familiar-paired replay records (100 paired familiar episodes + 150 three-panel confirmation episodes) and SHA-256 digests of archived frozen policies;
 - All **2,140** LIBERO-40 adjudicated panel slots (**800** formal `r01` acceptance slots + **1,340** validation slots across 13 panels, including the **398/400** pre-freeze admission gate), checking seed uniqueness across panels, per-task early-stop boundaries, protection breach consistency, and positive-evidence invariants.

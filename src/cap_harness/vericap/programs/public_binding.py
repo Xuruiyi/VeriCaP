@@ -210,7 +210,12 @@ def execute_ordered_pot(solver, goal):
     solver.measure(goal.target.role,"flat_surface",group.burner,.010)
     solver.invalidate_role(label,reason="ordered_pot_transfer")
     since = solver.bot.steps
-    transfer_pot(solver.bot,landing,pot,scene.table)
+    prior = None
+    if group.placed:
+        from ..libero40.kettle_release import prior_envelope
+
+        prior = prior_envelope(solver.frame, landing.other[:2], landing.burner[2])
+    transfer_pot(solver.bot,landing,pot,scene.table,prior=prior)
     solver.refresh("ordered pot release")
     solver._check_explicit_protections(stage="ordered_pot_release")
     observed = group.check_placement(visible_scene(solver.frame),label,landing.burner)
@@ -225,7 +230,7 @@ def execute_ordered_pot(solver, goal):
         group.set_guard(solver)
 
 
-def transfer_pot(bot, pair, pot, table):
+def transfer_pot(bot, pair, pot, table, *, prior=None):
     """Use the existing handle pinch and tilt correction with bystander clearance."""
     cap, grip = pot
     start = grip - [0., 0., .009]
@@ -238,7 +243,8 @@ def transfer_pot(bot, pair, pot, table):
             poses = [(p, wrist) for p in (above(start, start[2] + .093), start, above(start, height))]
             poses.extend((p, final) for p in (above(end, height), end + [0., 0., .036], end, above(end, height)))
             if route(bot, poses):
-                transfer(bot, start, end, wrist, height, approach=.093, final=final)
+                transfer(bot, start, end, wrist, height, approach=.093, final=final, pot_support=pair.burner,
+                         prior=prior)
                 return
     raise Unresolved("no bystander-clear pot route")
 
@@ -376,6 +382,13 @@ def observe_landmark(solver, frame, role):
                 else:
                     profile = book_top(frame, scene, caddy(scene))
                 solver.fixtures[key] = profile
+            if role == "caddy" and "caddy_front" in solver.fixtures and solver.bot.steps:
+                # The transported book can occupy the same height band as
+                # the rim. Verify the previously bound facade in that frame.
+                try:
+                    return solver.fixtures["caddy_front"].observe_front(frame).xyz
+                except Unresolved:
+                    pass
             return profile.observe(frame, scene).xyz
         if (pots := solver.fixtures.get("ordered_pots")) is not None and pots.guarded == role:
             return pots.observe(scene)
@@ -459,6 +472,15 @@ def preflight(solver):
                 source = book_top(solver.frame, scene, fixture)
                 source.observe(solver.frame, scene)
                 solver.fixtures["book_opening"] = (source, solver.frame)
+                profile = solver.fixtures.get("caddy_profile")
+                if profile is not None:
+                    try:
+                        front = profile.front_face(solver.frame, scene)
+                        front.observe_front(solver.frame)
+                    except Unresolved:
+                        pass
+                    else:
+                        solver.fixtures["caddy_front"] = front
             elif not any(x.subject.role == "book" for x in goals):
                 try:
                     fixture = caddy(scene)

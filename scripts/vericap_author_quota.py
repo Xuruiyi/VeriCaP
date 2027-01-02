@@ -40,6 +40,8 @@ def check_window(status, now, *, reserve_seconds=0):
         raise QuotaUnavailable("invalid_remaining", error_class="SchemaError")
     if remaining <= 1:
         raise QuotaUnavailable("weekly_pause", error_class="QuotaThreshold")
+    if remaining > 95:
+        raise QuotaUnavailable("weekly_reset_stop", error_class="QuotaThreshold")
     if not isinstance(timestamp, str):
         raise QuotaUnavailable("invalid_timestamp", error_class="SchemaError")
     try:

@@ -13,6 +13,7 @@ import pytest
 import vericap_astra_subscription as sub
 import vericap_author_quota as quota
 import vericap_r12_host as host
+import vericap_subscription_panel as panel
 
 from cap_harness.vericap.programs.author_backend import AuthorAttemptError
 from cap_harness.vericap.programs.author_settings import ASTRA_MODEL
@@ -49,6 +50,26 @@ def test_reported_window_not_position_or_legacy_threshold(monkeypatch):
 
     monkeypatch.setattr(quota, "_read_status", read)
     assert quota.subscription_check(phase="submit")["reads"] == 3
+
+
+@pytest.mark.parametrize("remaining", [None, 0.5, 1.0, 1.01, 2, 19.99, 20, 70, 94.99, 95, 95.01, 98, 100])
+def test_reserve_stops_at_weekly_boundaries(monkeypatch, remaining):
+    windows = {"300": {"remaining_percent": 0.5}}
+    if remaining is not None:
+        windows["10080"] = {"remaining_percent": remaining}
+    calls = []
+
+    def read(*, phase):
+        calls.append(phase)
+        return {"by_minutes": windows}
+
+    monkeypatch.setattr(panel, "subscription_check", read)
+    if remaining is None or remaining <= 1 or remaining > 95:
+        with pytest.raises(quota.QuotaUnavailable, match="weekly"):
+            panel.reserve_window()
+    else:
+        assert panel.reserve_window()["by_minutes"] == windows
+    assert calls == ["reserve"]
 
 
 def fake_launch(root, payload, png, start):
@@ -359,3 +380,227 @@ def test_rebind_refuses_source_with_any_worker_evidence(monkeypatch, tmp_path):
         (source / f).touch()
     with pytest.raises(ValueError, match="absence"):
         subject.rebind_preflight()
+
+
+def test_author_reservation_within_an_episode_does_not_open_a_slot(monkeypatch):
+    checks = []
+    monkeypatch.setattr(panel, "reserve_window", lambda: checks.append("weekly"))
+
+    def stop_guard():
+        raise RuntimeError("end of fixture")
+
+    subject = SimpleNamespace(guard=stop_guard)
+    for phase in ("new_slot", "reserve", "submit"):
+        with pytest.raises(RuntimeError, match="end of fixture"):
+            panel.Panel.before_request(subject, phase)
+    assert checks == ["weekly"]
+
+
+def test_cli_error_signals_do_not_persist_messages_or_guess_delivery():
+    stream = (
+        b'{"type":"error","message":"stream disconnected: Bearer secret"}\n'
+        b'{"type":"turn.failed","error":{"message":"unexpected status 503 /private/secret"}}\n'
+        b'{"type":"error","message":"stream disconnected"}\n'
+        b'{"type":"item.completed","item":{"text":"rate limit"}}\n'
+        b'incomplete'
+    )
+    assert sub._error_signals(stream) == ["connection", "service"]
+    assert sub._error_signals(b'{"type":"turn.failed","error":{"code":"rate_limit"}}') == ["rate_limit"]
+    assert sub._error_signals(b'{"type":"error","message":"unclassified"}') == []
+    assert sub._error_signals(None) == []
+    assert sub.audit_output(stream)["usage_unknown"]
+
+
+def test_only_error_items_supply_failure_signals():
+    stream = b'\n'.join((
+        b'{"type":"item.completed","item":{"type":"error","message":"HTTP 429 /private/path"}}',
+        b'{"type":"item.completed","item":{"type":"agent_message","message":"HTTP 403"}}',
+        b'{"type":"item.completed","item":{"type":"error","code":"connection reset"}}',
+        b'{"type":"item.completed","item":"timeout"}',
+        b'{"type":"turn.failed","error":{"message":"unexpected status 503 /private/path"}}',
+    ))
+    assert sub._error_signals(stream) == ["connection", "rate_limit", "service"]
+
+
+@pytest.mark.parametrize("part", ["request_sha256", "view_sha256"])
+def test_dev8_unsettled_input_is_retired_before_reservation(backend, monkeypatch, part):
+    from pathlib import Path
+
+    receipt = Path("tests/fixtures/formal/retired-input.json")
+    retired = json.loads(receipt.read_bytes())
+    old = sub.sha256_bytes
+    png = sub.frame_png_bytes(VIEW)
+    packet = sub.subscription_packet(REQUEST, png)
+    blocked = packet if part == "request_sha256" else png
+    monkeypatch.setattr(sub, "sha256_bytes", lambda value: retired[part] if value == blocked else old(value))
+    monkeypatch.setattr(sub, "_launch", lambda *_args: pytest.fail("retired input reached the CLI"))
+    with pytest.raises(AuthorAttemptError, match="retired"):
+        backend.generate(REQUEST, VIEW)
+    assert not backend.ledger.exists()
+
+
+def zero_patch():
+    from cap_harness.vericap.programs.semantics import RECOVERY_PROMPT_V5, verify_program
+
+    result = verify_program(ANSWER, REQUEST["instruction"]).to_dict()
+    assert result["ok_to_execute"]
+    packet = dict(REQUEST, turn=1, prompt=RECOVERY_PROMPT_V5, reason="no route",
+                  failure_category="perception", alternatives=["rescan"], failure_evidence={},
+                  remaining_goals=["place bowl"])
+    prefix = [
+        dict(REQUEST, event="proposal", step=0, code=ANSWER),
+        dict(result, event="verification", step=0),
+        dict(result["plan"], event="program", step=0),
+        dict(event="recovery_decision", step=0, layer="model_patch", action="bounded_model_patch",
+             remaining_ticks=2200, category="perception", reason="no route"),
+    ]
+    return packet, prefix
+
+
+def test_zero_control_prompt_tracks_established_session():
+    packet, prefix = zero_patch()
+    boundary = dict(instruction=REQUEST["instruction"], step=0, limit=2200, expected_turn=1)
+    check = sub.check_public_turn
+    check(packet, **boundary, prefix=prefix)
+    check(REQUEST, **dict(boundary, expected_turn=0))
+    check(dict(REQUEST, turn=1), **boundary, prefix=[prefix[0], dict(prefix[1], ok_to_execute=False)])
+    check(dict(packet, time_s=0.05, remaining=2199), **dict(boundary, step=1))
+    for bad in ([], prefix[1:], prefix[:2], prefix[:3], prefix[::-1],
+                [prefix[0], prefix[2], prefix[1], prefix[3]],
+                [prefix[0], dict(prefix[1], ok_to_execute=False), *prefix[2:]],
+                [*prefix[:2], dict(prefix[2], goals=[]), prefix[3]],
+                [*prefix[:3], dict(prefix[3], blocked_by_barrier="loss")],
+                [*prefix[:3], dict(prefix[3], action="halt_budget")]):
+        with pytest.raises(ValueError):
+            check(packet, **boundary, prefix=bad)
+    for edit in (dict(prompt=PROMPT_V5), dict(remaining=2199), dict(turn=2), dict(time_s=1)):
+        with pytest.raises(ValueError):
+            check(dict(packet, **edit), **boundary, prefix=prefix)
+    check(dict(packet, turn=2), **dict(boundary, expected_turn=2),
+          prefix=[*prefix, dict(packet, event="proposal", step=0), prefix[-1]])
+
+
+def test_zero_step_receipt_audit_uses_only_prior_events(backend, tmp_path):
+    from PIL import Image
+
+    folder = tmp_path / "slot"
+    (folder / "views").mkdir(parents=True)
+    Image.fromarray(VIEW).save(folder / "views/0000-agentview.png")
+    req = dict(instruction=REQUEST["instruction"],
+               subscription=dict(opportunity="slot", registration="test", ledger=str(backend.ledger)))
+    plan = dict(registration_sha256="test", ledger=str(backend.ledger), author_settings=sub.ACTOR)
+    packet, prefix = zero_patch()
+    events = [dict(event="public_frame", step=0, camera="agentview", masked=False, depth_pixels=128)]
+    backend.attempt_callback = lambda rec: events.append(dict(rec, event="author_attempt", step=0))
+    for call in (REQUEST, packet):
+        code, meta = backend(call, VIEW)
+        events.append(dict(call, event="proposal", code=code, author_meta=meta, step=0))
+        if not call["turn"]:
+            events.extend(prefix[1:])
+    proposals = [e for e in events if e["event"] == "proposal"]
+    attempts = [e for e in events if e["event"] == "author_attempt"]
+
+    def verify(rows):
+        for name, data in (("events", rows), ("author_attempts", attempts)):
+            (folder / (name + ".jsonl")).write_text("".join(json.dumps(e) + "\n" for e in data))
+        sub.verify_slot(folder, req, plan, attempts, proposals, 2200)
+
+    verify(events)
+    events.append(events.pop(events.index(prefix[-1])))
+    with pytest.raises(ValueError, match="zero-step"):
+        verify(events)
+
+
+def test_model_packet_contains_only_measured_public_grid(backend):
+    rgb = np.zeros((10, 11, 3), dtype=np.uint8)
+    rgb[3:6, 7:11] = (255, 10, 32)
+    rgb[6:, :3] = (7, 9, 20)
+    raw_image = sub.frame_png_bytes(rgb)
+    packet = sub.subscription_packet(REQUEST, raw_image)
+    data = json.loads(packet)
+    grid = data.pop(sub.VIEW_FIELD)
+    assert data == json.loads(sub.canonical_request_bytes(REQUEST))
+    assert grid == [[[0, 0, 0]] * 3,
+                    [[0, 0, 0], [0, 0, 0], [255, 10, 32]],
+                    [[7, 9, 20], [0, 0, 0], [0, 0, 0]]]
+    assert packet != sub.subscription_packet(REQUEST, sub.frame_png_bytes(rgb[:, ::-1]))
+    with pytest.raises(AuthorAttemptError):
+        backend.generate({**REQUEST, sub.VIEW_FIELD: grid}, rgb)
+    with pytest.raises(AuthorAttemptError):
+        backend.generate(REQUEST, rgb[:2])
+    assert not backend.ledger.exists()
+    first = backend.generate(REQUEST, rgb)
+    directory = backend.ledger.parent / first.metadata["attempt_id"]
+    assert (directory / "request.json").read_bytes() == packet
+    assert first.metadata["request_sha256"] == sub.sha256_bytes(packet)
+    assert (directory / "view.png").read_bytes() == raw_image
+    assert first.metadata["view_sha256"] == sub.sha256_bytes(raw_image)
+
+
+def test_equal_grid_is_not_image_identity(backend):
+    left, right = VIEW.copy(), VIEW.copy()
+    left[0, 1] = right[1, 0] = [255, 4, 96]
+    a, b = (sub.frame_png_bytes(x) for x in (left, right))
+    assert sub.subscription_packet(REQUEST, a) == sub.subscription_packet(REQUEST, b)
+    assert a != b
+    backend.generate(REQUEST, left)
+    with pytest.raises(AuthorAttemptError, match="changed"):
+        backend.generate(REQUEST, right)
+    assert len(sub.ledger_state(backend.ledger)[0]) == 1
+
+
+@pytest.mark.parametrize("edit", ["missing", "moved", "extra"])
+def test_grid_verified_against_image_even_if_packet_digest_recomputed(backend, edit):
+    image = VIEW.copy()
+    image[:10, :10] = [255, 5, 5]
+    backend.generate(REQUEST, image)
+    record = sub.ledger_state(backend.ledger)[0][("slot", 0)][-1]
+    path = backend.ledger.parent / record["attempt_id"] / "request.json"
+    data = json.loads(path.read_bytes())
+    grid = data.pop(sub.VIEW_FIELD)
+    if edit == "moved":
+        data[sub.VIEW_FIELD] = grid[::-1]
+    elif edit == "extra":
+        data[sub.VIEW_FIELD] = [*grid, [123]]
+    path.write_bytes(sub.canonical_request_bytes(data))
+    with pytest.raises(ValueError, match="RGB map"):
+        sub.verify_receipt(backend.ledger.parent, dict(record, request_sha256=sub.sha256_bytes(path.read_bytes())))
+
+
+@pytest.mark.parametrize("collision", ["request", "image"])
+def test_same_quarantine_protects_both_components_of_observed_packet(backend, monkeypatch, collision):
+    import vericap_codex_author as ledger
+
+    original = sub.frame_png_bytes(VIEW)
+    digest = sub.sha256_bytes(sub.subscription_packet(REQUEST, original))
+    monkeypatch.setitem(ledger.RETIRED_INPUTS, digest, sub.sha256_bytes(original))
+    monkeypatch.setattr(sub, "_launch", lambda *_args: pytest.fail("quarantine reached the CLI"))
+    alternate = VIEW.copy()
+    alternate[0, 0, 0] = 1
+    assert sub.frame_png_bytes(alternate) != original
+    with pytest.raises(AuthorAttemptError, match="retired"):
+        if collision == "image":
+            backend.generate(dict(REQUEST, instruction="close the drawer"), VIEW)
+        else:
+            backend.generate(REQUEST, alternate)
+    assert not backend.ledger.exists()
+
+
+def test_checked_openings_use_the_same_packet_as_the_model(backend, tmp_path, monkeypatch):
+    from PIL import Image
+    import vericap_codex_author as ledger
+
+    path = tmp_path / "check/mock/0000"
+    path.mkdir(parents=True)
+    rgb = VIEW.copy()
+    rgb[:10] = (210, 60, 25)
+    Image.fromarray(rgb).save(path / "initial.png")
+    entry = dict(case="model", slot=0, arm="model", instruction=REQUEST["instruction"],
+                 episode=dict(max_steps=2200), reset_check="mock")
+    plan = dict(rows=[entry, dict(entry, arm="rule")])
+    rec, = panel.preflight_openings(tmp_path, plan)
+    assert not backend.ledger.exists() and "rejected" not in rec
+    meta = backend.generate(REQUEST, rgb).metadata
+    assert all(meta[k] == rec[k] for k in ("request_sha256", "view_sha256"))
+    monkeypatch.setitem(ledger.RETIRED_INPUTS, rec["request_sha256"], "unused")
+    assert panel.preflight_openings(tmp_path, plan) == [dict(rec, rejected=True)]

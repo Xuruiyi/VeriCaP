@@ -10,7 +10,14 @@ import json
 
 from vericap_evaluation_plan import CONFIG
 from vericap_formal_journal import FormalJournal, _freeze, _line
-from vericap_formal_roster import COMPLETE, FIRST
+from vericap_formal_roster import (
+    COMPLETE,
+    FIRST,
+    MIXED_COMPLETE,
+    MIXED_FIRST,
+    SCHEDULE,
+    state_count,
+)
 
 from cap_harness.vericap.programs.expansion import content_id
 
@@ -25,7 +32,9 @@ def _required(identity):
 def bind_environment(first, inventory, material):
     """Join 40 evaluated task/initial-state pairs to the reserved suffix, in order."""
     rows = inventory["rows"]
-    if len(rows) != N_COMPLETE or len(first) != N_FIRST or _line(rows[:N_FIRST]) != _line(first):
+    mixed = inventory.get("schedule") == SCHEDULE
+    n_first, n_complete = (sum(MIXED_FIRST.values()), sum(MIXED_COMPLETE.values())) if mixed else (N_FIRST, N_COMPLETE)
+    if len(rows) != n_complete or len(first) != n_first or _line(rows[:n_first]) != _line(first):
         raise ValueError("changed first roster")
     suites = json.loads(CONFIG.read_bytes())["libero"]["suites"]
     expected = [f"Environment/{suite}/{t}" for suite in suites for t in range(10)]
@@ -39,7 +48,7 @@ def bind_environment(first, inventory, material):
     for pair in tasks:
         if (any(not _required(pair[field]) for field in (
                 "scope", "bddl_id", "language", "initial_file_id", "declaration_id", "verification_id"))
-                or type(pair["saved"]) is not list or len(pair["saved"]) != 5):
+                or type(pair["saved"]) is not list or len(pair["saved"]) != (state_count(pair["task"]) if mixed else 5)):
             raise ValueError("missing task, declaration or saved-state evidence")
         scope = pair["scope"].split(":")
         if (len(scope) != 3 or scope[0] != "libero-pro" or not scope[1].isidentifier()
@@ -56,7 +65,7 @@ def bind_environment(first, inventory, material):
             task = pair["task"]
             reserved = dict(panel="reliability", task=task, saved_index=index,
                             binding="official_pair_pending", slot=f"reliability/{task}/{index}")
-            if _line(rows[N_FIRST + len(suffix)]) != _line(reserved):
+            if _line(rows[n_first + len(suffix)]) != _line(reserved):
                 raise ValueError("changed reserved Environment slot")
             suffix.append(dict(reserved, binding="verified_official_pair", seed=saved["seed"],
                                state_id=saved["state_id"], pair_id=content_id(pair), scope=pair["scope"],
@@ -103,12 +112,13 @@ def environment_appendix(parent, inventory, *, version, registration, approval,
     The release owner supplies the external registration and continuity decision
     identifiers. This operation has no credential or service side effects.
     """
-    if (version != parent.version or len(parent.rows) != N_FIRST
+    n_first = sum(MIXED_FIRST.values()) if inventory.get("schedule") == SCHEDULE else N_FIRST
+    if (version != parent.version or len(parent.rows) != n_first
             or not _required(registration) or not _required(approval)
             or registration == parent.registration["registration"]):
         raise ValueError("missing separate registration or incompatible version")
     with parent.locked(readonly=True):
-        if parent.open_slot is not None or len(parent.done) != N_FIRST:
+        if parent.open_slot is not None or len(parent.done) != n_first:
             raise ValueError("unsettled first registration")
         parent.verify_prefix(rebuild_first)
         material = verified_material()
@@ -119,7 +129,7 @@ def environment_appendix(parent, inventory, *, version, registration, approval,
         link = dict(event="registered", stage="7-formal", panel="Environment",
                     registration=registration, version=version, first=parent.prefix,
                     continuity_id=approval, material_id=content_id(material),
-                    order=content_id(rows), offset=N_FIRST, count=len(rows))
+                    order=content_id(rows), offset=n_first, count=len(rows))
         child = _Appendix(parent, rows, link)
         with child.locked(readonly=readonly):
             yield child

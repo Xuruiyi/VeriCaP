@@ -337,6 +337,33 @@ def _initial_panel(plan):
     return stage in ("5-initial", "5-selection", "5-ordered-regression") or plan.get("channel") == "codex_subscription"
 
 
+def verify_order_binding(variant, decl):
+    """Catch a split order registration before spending a reset or control."""
+    design = variant.get("design_obligations", {})
+    if "required_order" not in variant and "required_order" not in design:
+        return
+    order = variant.get("required_order")
+    if not isinstance(order, list) or order != design.get("required_order"):
+        raise ValueError("placement order differs from design")
+    from vericap_formal_variants import ordered_obligations
+
+    expected = ordered_obligations(decl, order)
+    if any(design.get(k) != v for k, v in expected.items()):
+        raise ValueError("ordered obligations differ from declaration")
+
+
+def _verify_workspace(folder, plan, row, receipt=None):
+    if "workspace_specs" not in plan:
+        return None
+    if not _initial_panel(plan) or not row.get("variant_v5"):
+        raise ValueError("direct workspace binding requires a registered panel variant")
+    from vericap_workspace_bounds import verify_regions
+
+    text = (folder / row["variant_v5"]["bddl_relpath"]).read_text()
+    verify_regions(text, plan["workspace_specs"], receipt)
+    return text
+
+
 def reset_check(folder, plan, row):
     import mujoco
 
@@ -351,6 +378,11 @@ def reset_check(folder, plan, row):
         or plan["mujoco_version"] != mujoco.mj_versionString()
     ):
         raise ValueError("invalid development reset")
+    workspace = _verify_workspace(folder, plan, row)
+    v = row.get("variant_v5")
+    if v:
+        decl = read(folder / "dev-declarations.json")["declarations"][v["declaration_scope"]]
+        verify_order_binding(v, decl)
     path = folder / "check" / row["case"] / f"{row['slot']:04d}"
     path.mkdir(parents=True)
     cls = development_backend(folder, dict(row, case="check/" + row["case"]), "check", plan)
@@ -363,15 +395,31 @@ def reset_check(folder, plan, row):
         defer_images=True,
     )
     try:
-        if v := row.get("variant_v5"):
-            decl = read(folder / "dev-declarations.json")["declarations"][v["declaration_scope"]]
+        if v:
             source = folder / v["bddl_relpath"]
         else:
             decl = common_declaration(ep.scope)
             source = sim.registry.resolve((ep.suite, ep.task_id)).bddl_path
         initial = parse_bddl_text(source.read_text()).init_predicates
         seed_reset(ep.seed)
-        sim.reset((ep.suite, ep.task_id), ep.seed)
+        center = plan.get("workspace_sampling") == "center-workspace-v1"
+        if center:
+            from cap_harness.libero.workspace_center import workspace_rows
+
+            sim.trace_development_geometry = True
+        try:
+            sim.reset((ep.suite, ep.task_id), ep.seed)
+        except PlacementConflict as exc:
+            if center and exc.evidence and "raw_sample" in exc.evidence:
+                exc.evidence["workspace"] = workspace_rows(
+                    physics_env(sim), exc.evidence["raw_sample"]["qpos"]
+                )
+                if (plan.get("geometry_policy") == "mechanical-first-v1"
+                        and exc.evidence["reason"] == "constrained"):
+                    from cap_harness.libero.fixture_sample import fixture_sample
+
+                    exc.evidence["fixture"] = fixture_sample(physics_env(sim), exc.evidence)
+            raise
         state = initial_state(sim, ep)
         obs = sim.get_observation()
         camera = obs.cameras[ep.camera]
@@ -402,7 +450,12 @@ def reset_check(folder, plan, row):
                 v["pixels"] > 0 for v in extra["visible"]
             )
         if panel:
-            extra["workspace_sampling"] = workspace_sampling(env, state, addresses)
+            if center:
+                raw = getattr(sim, "_original_placement", {}).get("qpos", state["placement"]["sampled_qpos"])
+                extra["raw_sample_qpos"] = raw
+                extra["workspace_sampling"] = workspace_rows(env, raw)
+            else:
+                extra["workspace_sampling"] = workspace_sampling(env, state, addresses)
             refs = panel_references(env, positions, text, decl, initial, ep, camera)
             refs["valid"] &= _panel_support_valid(text, decl, refs["anchors"], bodies)
             for point in refs["positions"]:
@@ -425,6 +478,15 @@ def reset_check(folder, plan, row):
             elapsed_s=time.monotonic() - start,
             **extra,
         )
+        if workspace is not None:
+            from vericap_workspace_bounds import verify_regions
+
+            try:
+                verify_regions(workspace, plan["workspace_specs"], record)
+                checks["workspace_bounds"] = True
+            except (KeyError, ValueError, TypeError) as exc:
+                checks["workspace_bounds"] = False
+                record.update(valid=False, workspace_rejection=str(exc))
         atomic_json(path / "initial.json", record)
         return record
     finally:
@@ -509,6 +571,12 @@ def verify_reset(folder, plan, row):
     state = receipt["state"]
     text = row.get("variant_v5", row).get("instruction")
     checks = {"reference", "not_yet_solved", "instruction", "depth", "procedural", "finite", "bodies"}
+    if v := row.get("variant_v5"):
+        decl = read(folder / "dev-declarations.json")["declarations"][v["declaration_scope"]]
+        verify_order_binding(v, decl)
+    if "workspace_specs" in plan:
+        _verify_workspace(folder, plan, row, receipt)
+        checks.add("workspace_bounds")
     if _initial_panel(plan):
         checks.add("panel_references")
         refs = receipt.get("panel_references")
@@ -520,9 +588,7 @@ def verify_reset(folder, plan, row):
                 or any(type(i := p["qpos_index"]) is not int or i < 9 or i+7 > len(state["qpos"])
                        or state["qpos"][i:i+3] != p["xyz"] for p in points)):
             raise ValueError("inconsistent panel position")
-        if v := row.get("variant_v5"):
-            decl = read(folder / "dev-declarations.json")["declarations"][v["declaration_scope"]]
-        else:
+        if not v:
             decl = common_declaration(Episode(**row["episode"]).scope)
         inventory = panel_inventory(refs["bodies"], receipt["instruction"], decl)
         if sides := _pot_sides(receipt["instruction"]):

@@ -3,7 +3,7 @@ from collections import Counter
 from copy import deepcopy
 
 import pytest
-from vericap_panel_gate import AXES, decide, validate_allocation
+from vericap_panel_gate import AXES, decide, initial_stop, validate_allocation
 from vericap_r12_design import PLATFORM_BLOCKS, interleave_blocks, prospective_r12, r12_bench
 
 
@@ -110,6 +110,68 @@ def test_stopped_prefix_retains_unstarted_and_pending():
     assert not decide(lock, results, pairs, unresolved=("identity",))["passed"]
 
 
+def test_initial_stop_uses_only_irrecoverable_valid_losses():
+    _, records, _ = fixture()
+    for r in records:
+        if r.get("arm") == "rule":
+            r["strict"] = False
+    assert initial_stop(records) is None
+    for group, limit in (("Original", 5), ("Combination", 3), ("Single", 5), ("Object", 2)):
+        batch = deepcopy(records)
+        eligible = [r for r in batch if r.get("arm") == "model" and
+                    (r["condition"] == group or r["axes"] == [group])]
+        if group == "Single":
+            eligible = [next(r for r in eligible if r["axes"] == [a]) for a in AXES]
+        for r in eligible[:limit]:
+            assert initial_stop(batch) is None
+            r["strict"] = False
+        reason = initial_stop(batch)
+        assert (reason["group"], reason["misses"]) == (group, limit)
+        assert reason["ceiling"] == reason["minimum"] - 1
+        eligible[limit - 1]["alerts"] = ["service"]
+        assert initial_stop(batch) is None
+    next(r for r in records if r["kind"] == "platform")["passed"] = False
+    assert initial_stop(records)["group"] == "Platform"
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_initial_supervisor_obeys_registered_stop_policy(monkeypatch, complete):
+    from vericap_subscription_panel import Panel, legacy
+
+    lock, records, pairs = fixture()
+    if complete:
+        lock["complete_registered"] = 130
+    panel = object.__new__(Panel)
+    panel.lock, panel.registration, panel.panel = lock, "registered", None
+    lookup = {r["case"]: r for r in records}
+    end = 0
+    for r in records:
+        if r.get("arm") == "model" and r["condition"] == "Original":
+            r["strict"] = False
+            end += 1
+            if end == 5:
+                break
+    prefix = records[:records.index(r) + 1]
+    calls = []
+
+    def execute(key):
+        calls.append(key)
+        return lookup[key]
+
+    panel.run_one = lambda plan, i, row, *a, **kw: execute(row["case"])
+    panel.platform_case = lambda case, *a, **kw: execute(case)
+    panel.reconcile = lambda done: {}
+    monkeypatch.setattr(legacy, "_pairs", lambda folder, done: pairs[:sum(x["arm"] == "rule" for x in done)])
+    report = panel._run(dict(stage="5-initial", rows=records), lane=None, offline=False)
+    if complete:
+        assert calls == [r["case"] for r in records]
+        assert report["completed"] == 130 and not report["unstarted"]
+        assert report["early_stop"] is None and report["gate_status"] == "REJECT"
+        return
+    assert report["early_stop"]["ceiling"] == 35 and report["gate_status"] == "INCOMPLETE"
+    assert calls == [r["case"] for r in prefix] and report["unstarted"] == 130 - len(prefix)
+
+
 @pytest.mark.parametrize("defect", ["unknown_pair", "failed_platform", "alert", "duplicate_attempt", "new_arm"])
 def test_fail_closed_receipts(defect):
     lock, results, pairs = fixture()
@@ -143,10 +205,15 @@ def test_same_candidate_three_opinions_required():
     lock = dict(common, excluded_review_sessions=[])
     opinions = {role: dict(common, role=role, session=str(uuid.uuid4()), decision="READY",
                            blocking_issues=[], registration_sha256="registered", reviewer_model="gpt-6.3-astra",
-                           reviewer_effort="persistent" if role == "main" else "xhigh")
+                           reviewer_effort="xhigh" if role == "main" else "high")
                 for role in ("main", "independent", "audit")}
     assert len(check_reviews(lock, "registered", opinions)) == 3
-    for field, value in (("actor","other"), ("stage","5C-development-only"), ("reviewer_effort","high"),
+    for role, effort in [("main", "persistent"), ("main", "high"), ("audit", "xhigh")]:
+        changed = deepcopy(opinions)
+        changed[role]["reviewer_effort"] = effort
+        with pytest.raises(ValueError, match="review identity"):
+            check_reviews(lock, "registered", changed)
+    for field, value in (("actor","other"), ("stage","5C-development-only"), ("reviewer_effort","xhigh"),
                          ("decision","HOLD"), ("session",opinions["main"]["session"]),
                          ("blocking_issues",["incomplete"])):
         changed = deepcopy(opinions)
@@ -245,7 +312,7 @@ def test_gray_admission_requires_three_explicit_receipt_bound_opinions():
     lock = dict(common, excluded_review_sessions=[], accepted_initial=dict(receipt_sha256="initial"))
     opinions = {role: dict(common, role=role, session=str(uuid.uuid4()), decision="READY",
                            blocking_issues=[], registration_sha256="registered", reviewer_model="gpt-6.3-astra",
-                           reviewer_effort="persistent" if role == "main" else "xhigh")
+                           reviewer_effort="xhigh" if role == "main" else "high")
                 for role in ("main", "independent", "audit")}
 
     def check(data):
@@ -265,3 +332,19 @@ def test_gray_admission_requires_three_explicit_receipt_bound_opinions():
     opinions["independent"]["development_confirmation"]["receipt_sha256"] = "other"
     with pytest.raises(ValueError):
         check(receipt)
+
+
+def test_formal_route_accepts_only_complete_bound_initial():
+    from vericap_panel_gate import confirm_development_gate
+
+    initial, results, pairs = fixture()
+    receipt = decide(initial, results, pairs)
+    lock = dict(stage="7-formal", development_route="initial-130-v1", snapshot="test",
+                accepted_initial=dict(receipt_sha256="initial"))
+    confirm_development_gate(lock, {}, receipt, "initial")
+    for defect in (dict(completed=129), dict(verified_pairs=19), dict(platform_passed=9),
+                   dict(alerts=["protection_loss"])):
+        with pytest.raises(ValueError):
+            confirm_development_gate(lock, {}, dict(receipt, **defect), "initial")
+    with pytest.raises(ValueError):
+        confirm_development_gate(lock, {}, receipt, "other")

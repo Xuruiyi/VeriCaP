@@ -4,8 +4,10 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
+from scipy.spatial import ConvexHull
 
 from ..libero40 import kitchen_oven as door
+from ..libero40.finger_sweep import _FINGER, _PAD
 from ..libero40.kitchen_book import caddy
 from ..libero40.kitchen_common import above, goto, let_go, pinch, turn
 from ..libero40.kitchen_vision import Scene, Unresolved
@@ -212,6 +214,7 @@ class Insertion:
     mid_rot: np.ndarray | None = None
     bypass: float = 0.0
     closure_depth: float = 0.0
+    brace_book: bool = False
 
     def _midpoint(self):
         mid = 0.5 * (self.lift + self.entry)
@@ -363,7 +366,9 @@ class Insertion:
                     contact_state.transition(ContactPhase.STALLED_OR_BLOCKED, step=int(bot.steps), reason="loaded_descent_stopped")
                 raise Unresolved("loaded descent interrupted")
         else:
-            goto(bot, self.release, self.final, 0.003, contact=self.tolerance)
+            guided = self.brace_book
+            goto(bot, self.release, self.final, .0015 if guided else .003,
+                 tol=.0008 if guided else .002, contact=self.tolerance)
         if verify_load and not .035 <= bot.width <= 1.:
             raise Unresolved("payload slipped before release")
         if self.part == "handle":
@@ -405,13 +410,83 @@ class Insertion:
         slot = (abs(scene.x - f.bay[0]) < 0.032) & (abs(scene.y - f.bay[1]) < 0.065)
         points = scene.xyz[slot & (scene.z > f.divider + 0.012) & (scene.z < self.entry[2] - 0.025)]
         bot.event("slot_check", source=source_count, bay=len(points))
+        if self.brace_book:
+            # A bright page edge close to the middle of the opening can be
+            # an upright book that sprang back instead of resting on the divider.
+            pages = ((abs(scene.x - f.bay[0]) < .05) & (abs(scene.y - f.bay[1]) < .056)
+                     & (scene.z > f.divider + .012) & (scene.z < f.rim + .016) & (scene.red > 70))
+            top = scene.xyz[pages]
+            if len(top) < 60 or np.ptp(top[:, 1]) < .072:
+                return False
+            lean = float(np.median(top[:, 0]) - f.bay[0])
+            bot.event("book_brace", offset_m=lean, samples=len(top))
+            if lean < .019:
+                return False
         return source_count < 40 and len(points) > 25
+
+
+def _book_release(scene, rack, length, release, pitch):
+    """Fit both the book and the opening fingers between the measured walls."""
+    relative = scene.xyz - rack.bay
+    inside = (abs(relative[:, :, 0]) < .08) & (abs(relative[:, :, 1]) < .04)
+    walls = relative[inside & (scene.h > .055) & (scene.h < .19)]
+    back = walls[walls[:, 0] < 0., 0]
+    front = walls[walls[:, 0] > 0., 0]
+    if min(len(back), len(front)) < 45:
+        raise Unresolved("book bay not measured")
+
+    def clear(center, axes):
+        local = (walls - (center - rack.bay)) @ axes
+        travel = np.array([0., 0., .23]) @ axes
+        for sign in (-1, 1):
+            for mesh in (_FINGER, _PAD):
+                opened = (mesh + [0., .041, 0.]) * [sign, sign, 1.]
+                closed = (mesh + [0., .012, 0.]) * [sign, sign, 1.]
+                hull = np.vstack((opened, closed, opened + travel, closed + travel))
+                planes = ConvexHull(hull).equations
+                if np.any(np.all(local @ planes[:, :3].T + planes[:, 3] <= .002, axis=1)):
+                    return False
+        return True
+
+    if clear(release, turn("y", pitch) @ down(0.)):
+        return release, pitch, length
+    spine = scene.xyz[(abs(scene.z - rack.book[2]) < .008)
+                      & (abs(scene.y - rack.book[1]) < .08) & (abs(scene.x - rack.book[0]) < .08)]
+    if len(spine) < 50:
+        raise Unresolved("missing book thickness")
+    half = np.ptp((spine - rack.book) @ down(rack.jaw), axis=0)[1] / 2
+    if not .012 <= half < .024:
+        raise Unresolved("ambiguous book thickness")
+    # Grip near the upper edge. Search low to high: accepting the first
+    # feasible steep pitch leaves the book hanging above the floor and
+    # it rebounds upright on the divider when the fingers open.
+    def options():
+        for rise in np.arange(0., .024, .00025):
+            for angle in (17., 16.75, 17.25, 16.5, 17.5, 17.75, 18., 16., 18.5, 15.5, 19., 20., 21.):
+                yield length + .013, angle, rise
+        # A thick spine may need the original lower grip for full jaw clearance.
+        for angle in (17., 18., pitch, 19., 20., 21.):
+            for rise in np.arange(0., .024, .0005):
+                yield length + .007, angle, rise
+
+    for grip_height, angle, rise in options():
+        a = np.deg2rad(angle)
+        z = release[2] + rise
+        # Rear lower corner and forward face at the top of the divider.
+        lo = back.max() + grip_height * np.sin(a) + half * np.cos(a) + .002
+        hi = front.min() + (z - rack.divider) * np.tan(a) - half / np.cos(a) - .002
+        if lo > hi or z - grip_height * np.cos(a) + half * np.sin(a) >= rack.divider:
+            continue
+        for offset in (lo, (lo + hi) / 2, hi):
+            center = np.array([rack.bay[0] + offset, rack.bay[1], z])
+            if clear(center, turn("y", angle) @ down(0.)):
+                return center, angle, grip_height
+    raise Unresolved("book and finger clearance incompatible")
 
 
 def edge_insertion(scene):
     f = caddy(scene)
     p = f.book - [0.0, 0.0, 0.016]
-    height = f.rim + p[2] - scene.table + 0.061
     # Enter parallel to the long walls and tip towards the lower divider.
     # Keep the bottom edge in the back half of the measured bay.
     pitch = 16.5
@@ -420,6 +495,11 @@ def edge_insertion(scene):
     # sliding past the pads can rotate the book away from the divider.
     release = above(f.bay, max(scene.table + length, f.divider + 0.038))
     release[0] += length * np.sin(np.deg2rad(pitch)) - 0.013
+    release, pitch, length = _book_release(scene, f, length, release, pitch)
+    guided = length > p[2] - scene.table
+    if guided:
+        p[2] = scene.table + length
+    height = f.rim + p[2] - scene.table + .061
     return Insertion(
         "edge",
         p,
@@ -432,6 +512,7 @@ def edge_insertion(scene):
         0.008,
         0.005,
         f,
+        brace_book=guided,
     )
 
 
@@ -512,13 +593,13 @@ def closure_envelope(height, radius, headroom, setback, *, tolerance=0.010):
     return tuple(result) or None
 
 
-def swing_margin(offset, radius, reach, angle, *, guard=0.025):
+def swing_margin(offset, radius, reach, angle, *, guard=0.025, end_angle=0.0):
     """Clearance to the sector swept by a hinged leaf, including its handle."""
     phase = np.arctan2(offset[1], offset[0])
-    if angle <= phase <= 0:
+    if angle <= phase <= end_angle:
         return float(np.linalg.norm(offset) - reach - radius - guard)
     gaps = []
-    for ray in (angle, 0.0):
+    for ray in (angle, end_angle):
         axis = np.array([np.cos(ray), np.sin(ray)])
         projection = np.clip(offset @ axis, 0.0, reach)
         gaps.append(np.linalg.norm(offset - projection * axis))

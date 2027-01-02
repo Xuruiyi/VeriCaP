@@ -6,7 +6,14 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from vericap_formal_roster import COMPLETE, FIRST
+from vericap_formal_roster import (
+    COMPLETE,
+    FIRST,
+    MIXED_COMPLETE,
+    MIXED_FIRST,
+    SCHEDULE,
+    state_count,
+)
 
 MINIMUM = dict(reliability=760, cross_task=405, cross_benchmark=126, cross_engine=90, cross_embodiment=54)
 
@@ -59,9 +66,24 @@ def interval(values, *, seed, draws):
     return np.quantile(values[indices].mean(axis=1), [.025, .975]).tolist()
 
 
+def task_interval(table, *, seed, draws):
+    """Resample whole tasks, preserving the outcome numerator and slot denominator."""
+    sizes = np.array([t["count"] for t in table])
+    wins = np.array([t["wins"] for t in table])
+    if np.all(sizes == sizes[0]):
+        return interval(wins/sizes, seed=seed, draws=draws)
+    idx = np.random.default_rng(seed).integers(0, len(table), size=(draws, len(table)))
+    return np.quantile(wins[idx].sum(axis=1)/sizes[idx].sum(axis=1), [.025, .975]).tolist()
+
+
 def summarize(roster, outcomes, *, version, extended, seed=20261226, draws=10000, exposure=None):
+    mixed = roster.get("schedule") == SCHEDULE
+    width = 3 if mixed else 5
     denominator = COMPLETE if extended else FIRST
     minimum = dict(MINIMUM, reliability=950 if extended else 760)
+    if mixed:
+        denominator = MIXED_COMPLETE if extended else MIXED_FIRST
+        minimum = {k: (v * (95 if k == "reliability" else 90) + 99) // 100 for k, v in denominator.items()}
     rows = roster["rows"][:sum(denominator.values())]
     ids = [r["slot"] for r in rows]
     if (Counter(r["panel"] for r in rows) != denominator or len(set(ids)) != len(ids)
@@ -98,13 +120,14 @@ def summarize(roster, outcomes, *, version, extended, seed=20261226, draws=10000
         table = []
         slots = []
         for task, indexed in groups.items():
-            if set(indexed) != set(range(5)):
-                raise ValueError("incomplete five-index task")
-            cases = [indexed[i] for i in range(5)]
+            group_size = state_count(task) if mixed else 5
+            if set(indexed) != set(range(group_size)):
+                raise ValueError("incomplete registered task")
+            cases = [indexed[i] for i in range(group_size)]
             slots.extend(cases)
             wins = sum(s.passed for s in cases)
             ready = all(s.status not in incomplete for s in cases)
-            table.append(dict(task=task, wins=wins if ready else None, known_wins=wins,
+            table.append(dict(task=task, count=group_size, wins=wins if ready else None, known_wins=wins,
                               final=ready, states=[s.status for s in cases],
                               nonwins=[dict(index=i, reason=s.reason or s.status)
                                        for i,s in enumerate(cases) if not s.passed]))
@@ -127,9 +150,10 @@ def summarize(roster, outcomes, *, version, extended, seed=20261226, draws=10000
         result[panel] = dict(registered=n, status=dict(counts), verified_wins=wins, minimum=minimum[panel],
                              rate=wins/n if finished else None,
                              target_met=wins>=minimum[panel] if finished else None,
-                             interval=interval([t["wins"]/5 for t in table],seed=seed+panel_no,draws=draws)
+                             task_mean=float(np.mean([t["wins"]/t["count"] for t in table])) if finished else None,
+                             interval=task_interval(table, seed=seed+panel_no, draws=draws)
                              if finished and panel != "cross_embodiment" else None,
-                             below_three=[t["task"] for t in table if t["final"] and t["wins"]<3],
+                             below_three=[t["task"] for t in table if t["final"] and t["wins"] * 5 < 3 * t["count"]],
                              protection_loss=lost, protection_unknown=unknown, missing=missing,
                              false_claims=false_claims, unverified_claims=uncertain_claims,
                              physical_only=physical_only, diagnostics=diagnostics,
@@ -139,14 +163,14 @@ def summarize(roster, outcomes, *, version, extended, seed=20261226, draws=10000
     paired = {}
     for arm in ("robosuite/IIWA","robosuite/UR5e"):
         sample = {t: xs for (source,t),xs in comparisons.items() if source == arm}
-        if len(sample) != 6 or any(len(v) != 5 for v in sample.values()):
+        if len(sample) != 6 or any(len(v) != width for v in sample.values()):
             raise ValueError("incomplete matched arms")
         rows_for_arm = [pair for values in sample.values() for pair in values]
         finished = all(s.status not in incomplete for a,b in rows_for_arm for s in (a,b))
-        values = [sum(a.passed-b.passed for a,b in v)/5 for v in sample.values()]
+        values = [sum(a.passed-b.passed for a,b in v)/width for v in sample.values()]
         measured = all(a.status not in incomplete for a,b in rows_for_arm)
-        arm_rates = [sum(a.passed for a,b in v)/5 for v in sample.values()]
-        paired[arm] = dict(registered=30, wins=sum(a.passed for a,b in rows_for_arm) if measured else None,
+        arm_rates = [sum(a.passed for a,b in v)/width for v in sample.values()]
+        paired[arm] = dict(registered=6*width, wins=sum(a.passed for a,b in rows_for_arm) if measured else None,
                            rate=sum(arm_rates)/len(arm_rates) if measured else None,
                            rate_interval=interval(arm_rates, seed=seed+5,draws=draws) if measured else None,
                            panda_wins=sum(b.passed for a,b in rows_for_arm) if finished else None,
@@ -163,7 +187,7 @@ def summarize(roster, outcomes, *, version, extended, seed=20261226, draws=10000
         names = sorted({name for _, name in comparisons})
         if len(names) != 6:
             raise ValueError("unmatched embodiment tasks")
-        values = [sum(a.passed for arm in paired for a, _ in comparisons[arm,t])/10 for t in names]
+        values = [sum(a.passed for arm in paired for a, _ in comparisons[arm,t])/(2*width) for t in names]
         result["cross_embodiment"]["interval"] = interval(values, seed=seed+5, draws=draws)
     strata = {}
     if exposure is not None:
@@ -171,7 +195,7 @@ def summarize(roster, outcomes, *, version, extended, seed=20261226, draws=10000
         classes = {r["task_id"]: r["class_label"] for r in exposure["tasks"]}
         if (len(exposure["tasks"]) != 90 or set(classes) != set(range(90))
                 or any(type(k) is not int for k in classes) or not set(classes.values()) <= partitions
-                or any(r["slots"] != 5 for r in exposure["tasks"])):
+                or any(r["slots"] != width for r in exposure["tasks"])):
             raise ValueError("unmatched cross-task exposure")
         for row in task_tables["cross_task"]:
             task_id = int(row["task"].rsplit(":", 1)[1])
@@ -179,10 +203,10 @@ def summarize(roster, outcomes, *, version, extended, seed=20261226, draws=10000
         for k, key in enumerate(sorted(partitions)):
             members = [t for t in task_tables["cross_task"] if t["exposure"] == key]
             ready = bool(members) and all(t["final"] for t in members)
-            strata[key] = dict(tasks=len(members), registered=len(members)*5,
+            strata[key] = dict(tasks=len(members), registered=len(members)*width,
                                known_wins=sum(t["known_wins"] for t in members),
-                               rate=sum(t["wins"] for t in members)/(5*len(members)) if ready else None,
-                               interval=interval([t["wins"]/5 for t in members], seed=seed+6+k, draws=draws)
+                               rate=sum(t["wins"] for t in members)/(width*len(members)) if ready else None,
+                               interval=interval([t["wins"]/t["count"] for t in members], seed=seed+6+k, draws=draws)
                                if ready else None)
     return dict(version=version, registered=len(ids), request_count=len(attempts), panels=result, exposure=strata,
                 task_tables=task_tables, paired=paired, bootstrap=dict(seed=seed, draws=draws, unit="task"))

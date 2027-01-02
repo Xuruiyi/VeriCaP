@@ -8,7 +8,7 @@ import sys
 
 from vericap_expansion import registration, run_window
 
-from cap_harness.vericap.programs.expansion import AXES, MAX_ATTEMPTS, MODEL_SLOTS, Completion
+from cap_harness.vericap.programs.expansion import AXES, MAX_ATTEMPTS, TOTAL, Completion
 
 
 def synthetic_plan():
@@ -85,7 +85,7 @@ class Substitute:
 
     def service_ready(self):
         self.reads += 1
-        if self.reads > MODEL_SLOTS:
+        if self.reads > TOTAL:
             raise OSError("substitute window is closed")
         return True
 
@@ -118,9 +118,11 @@ def drill(folder: Path):
     (folder / "registration.json").write_text(json.dumps(plan, indent=2) + "\n")
     checkpoints = []
     for expected in [20, 20, 15] * 4:
-        previous = host.reads
+        previous = len(host.issued)
         report = run_window(plan, journal, host=host)
-        if host.reads - previous != expected or report["decision"] not in (
+        issued = plan["rows"][previous:report["completed"]]
+        models = sum(r["arm"] == "model" for r in issued)
+        if models != expected or host.reads != report["completed"] or report["decision"] not in (
             "checkpoint",
             "complete",
         ):
@@ -129,7 +131,7 @@ def drill(folder: Path):
             dict(
                 completed=report["completed"],
                 batch_end=report["batch_end"],
-                model=expected,
+                model=models,
                 requests=report["requests"],
                 prefix=report["prefix"],
             )
@@ -141,7 +143,7 @@ def drill(folder: Path):
         or report["comparisons"] != {"both_pass": 16, "model_only": 2, "rule_only": 2}
         or sum(r["batch_end"] for r in checkpoints) != 4
         or run_window(plan, journal, host=host) != report
-        or host.reads != MODEL_SLOTS
+        or host.reads != TOTAL
     ):
         raise ValueError("substitute final audit failed")
     summary = dict(

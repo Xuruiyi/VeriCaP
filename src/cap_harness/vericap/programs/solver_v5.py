@@ -26,7 +26,7 @@ from ..libero40.kitchen_vision import (
     components,
     plane,
 )
-from ..libero40.motion import ReleaseUnconfirmed, down
+from ..libero40.motion import ReleaseUnconfirmed, down, link_transforms
 from . import public_binding
 from .capabilities import EmbodimentCapability, resolve_bot_capability
 from .carried_planner import CandidateSpec, evaluate_candidate, select_candidate
@@ -38,6 +38,7 @@ from .geometry import (
     bin_presence_offset,
     constrained_package_grasp,
     cup_approach,
+    drawer_plate_clearance,
     drawer_sweep,
     fit_cylinder_bin,
     lateral_box_pickup,
@@ -48,6 +49,8 @@ from .geometry import (
     package_footprint_half_extents,
     pad_coverage,
     plate_release_rise,
+    revised_bin_entries,
+    separated_tall_tops,
     side_landing,
     sightline_side,
     transfer_route,
@@ -79,12 +82,14 @@ from .skills import (
     SkillCandidate,
     SkillRegistry,
     default_skill_registry,
+    independent_mug_pair,
 )
 from .transfer_evidence import (
     LoadFit,
     box_in_bin,
     box_signature,
     confirm_box_end,
+    confirm_opposite_lid,
     fit_box,
     fit_jaw_end,
     fit_tall_body,
@@ -246,6 +251,28 @@ class SolverBlocked(RuntimeError):
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _check_door_clearance(bot, scene, oven, cup, angle, *, end_angle=0.):
+    """Retain the cup disk and also check visible protrusions in the swept sector."""
+    reach = np.linalg.norm(oven.door - oven.hinge)
+    margin = swing_margin(cup.xy - oven.hinge, cup.radius, reach, angle, end_angle=end_angle)
+    bot.event("swing_margin", margin=margin, hinge=oven.hinge, obstacle=cup.xy)
+    if not np.isfinite(margin) or margin <= 0:
+        raise SolverBlocked("protected object in closing sector",
+                            evidence={"margin_m": margin, "recoverable": False})
+    # Keep the loop search band used by the mug detector. A colour filter
+    # here would discard the shadowed inner face of a handle.
+    radius = np.hypot(scene.x - cup.xy[0], scene.y - cup.xy[1])
+    near = (scene.room & (radius > cup.radius) & (radius < cup.radius + .048)
+            & (scene.z > scene.table + .012) & (scene.z < cup.z + .003))
+    points = scene.xyz[near, :2] - oven.hinge
+    if len(points):
+        clearance = min(swing_margin(xy, 0., reach, angle, end_angle=end_angle) for xy in points)
+        bot.event("swing_cloud", margin=clearance, samples=len(points))
+        if clearance <= 0:
+            raise SolverBlocked("visible protrusion in door sweep",
+                                evidence={"margin_m": clearance, "recoverable": False})
+
+
 @dataclass
 class SolverV5(Execution):
     """Part- and constraint-driven solver using EmbodimentCapability and SkillRegistry."""
@@ -261,6 +288,7 @@ class SolverV5(Execution):
     landing_mode: str = "cond"
     successor_lookahead: bool = True
     ranking_mode: str = "successor_aware"
+    rank_whole_layout: bool = False
     local_only: bool = False
     author_channel_available: bool = True
     contact_state: ContactStateMachine = field(default_factory=ContactStateMachine)
@@ -272,6 +300,7 @@ class SolverV5(Execution):
     goal_deps: dict[str, tuple[str, ...]] = field(default_factory=dict)
     aux_frames: dict[str, Any] = field(default_factory=dict)
     _drawer_at_approach: set[str] = field(default_factory=set)
+    _before_drawer_pull: Any = None
     _plan_directives_applied: bool = False
     _protections_initialized: bool = False
     skipped: dict[str, int] = field(default_factory=dict)
@@ -290,6 +319,7 @@ class SolverV5(Execution):
     protection_gap: tuple[str, int] | None = None
     bottle_profile: BottleProfile | None = None
     _non_payload_open_step: int = -1
+    _pinch_envelope: tuple[np.ndarray, float] | None = None
 
     def remaining(self):
         return self.goal.pending(set(self.completed) | set(self.skipped))
@@ -388,6 +418,16 @@ class SolverV5(Execution):
                         if (end is not None and np.shape(origin) == (3,) and np.isfinite(origin).all()
                                 and not _missing_depth(frame)):
                             end_views.append((end, np.asarray(origin)))
+                        elif (camera == "robot0_eye_in_hand" and end is None and len(end_views) == 1
+                              and (fit is None or fit.offset is None) and not _missing_depth(frame)):
+                            # The full-width fit can miss an off-centre lid.
+                            # Its opposite edge must corroborate the measured
+                            # end using the separate, calibrated wrist view.
+                            paired = confirm_opposite_lid(frame, part, expected, self.bot.p, self.bot.R,
+                                                          *end_views[0])
+                            if paired is not None:
+                                self.carried_fit = paired
+                                return paired.correction()
                         if end_views:
                             continue
                 if fit is not None:
@@ -395,7 +435,8 @@ class SolverV5(Execution):
                     return fit.correction()
                 continue
             if part.kind in ("bottle", "carton"):
-                fit = fit_tall_body(frame, part, expected, camera)
+                fit = fit_tall_body(frame, part, expected, camera,
+                                    aperture=self.bot.width*self.capability.gripper_span_m)
                 if fit is not None:
                     self.carried_fit = fit
                     return fit.correction()
@@ -423,6 +464,8 @@ class SolverV5(Execution):
             self.bin_guard_initialized = True
         for role, base in self.bystander_tops.items():
             item = objects.get(role)
+            if item is None and stage == "after_bin_transfer":
+                item = groceries.stationary_bottle(self.frame, role, base, objects.get("basket"))
             if item is None or not np.isfinite(item.top).all() or not np.isfinite(base).all():
                 self.bot.event("protection_check", role=role, stage=stage, status="unknown",
                                observed_at=self.frame_step, source="package_top")
@@ -601,13 +644,14 @@ class SolverV5(Execution):
             )
 
     def _bind_stationary_mugs(self):
-        """Bind visible non-target cups once, before the first flat mug transfer."""
+        """Bind non-target cups before any transfer or hinged-door motion."""
         colors = {"white": "white_mug", "yellow": "yellow_white_mug", "red": "red_mug"}
         movable = {g.subject.role for g in self.goal.goals if g.verb == "place"}
-        if ("mug" in movable or not any(
-                g.subject.role in colors.values() and g.verb == "place"
-                and g.target and g.target.role in ("plate", "left_plate", "right_plate")
-                for g in self.goal.goals)):
+        transfer = any(g.subject.role in colors.values() and g.verb == "place"
+                       and g.target and g.target.role in ("plate", "left_plate", "right_plate", "microwave")
+                       for g in self.goal.goals)
+        close = any(g.verb == "close" and g.subject.role == "microwave" for g in self.goal.goals)
+        if "mug" in movable or not (transfer or close):
             return
         if self.bot.steps:
             raise SolverBlocked("late cup baseline", category="invalid_recovery")
@@ -686,7 +730,7 @@ class SolverV5(Execution):
             self.bottle_profile = BottleProfile.bind(self.frame, self.protected_baselines["wine_bottle"])
 
     def _separated_hidden_cup(self, role, base, frame):
-        """Bound a temporary camera obstruction during a remote vertical carry.
+        """Bound a temporary camera obstruction during a geometrically separated carry.
 
         This cannot certify a retained relation or override an explicit obligation.
         """
@@ -696,8 +740,12 @@ class SolverV5(Execution):
             return False
         bot = self.bot
         if (not np.isfinite(bot.q).all() or not np.isfinite(bot.R).all()
-                or not np.isfinite(bot.p).all() or not np.isfinite(bot.grip)
-                or bot.R[2, 2] > -.98):
+                or not np.isfinite(bot.p).all() or not np.isfinite(bot.grip)):
+            return False
+        bound = self._pinch_envelope
+        measured = (bound is not None and self.capability.envelope_source == "panda_calibrated"
+                    and np.linalg.norm(bot.R - bound[0]) < .03 and np.isfinite(bound[1]) and bound[1] > 0)
+        if bot.R[2, 2] > -.98 and not measured:
             return False
         # Test the complete vertical neighbourhood, not just the rim. Include
         # the radial handle, tracking margin and the centreline sampling error.
@@ -710,10 +758,14 @@ class SolverV5(Execution):
         margin = np.min(np.linalg.norm(local - np.clip(local, lo, hi), axis=1)) - radius
         if margin <= 0:
             return False
+        if measured:
+            # Include the wrist behind the hand, particularly on angled
+            # handle approaches. The evidence remains pending until visible.
+            wrist = link_transforms(bot.q)[0][-1]
+            if np.min(np.linalg.norm(axis - wrist, axis=1)) <= radius + .080:
+                return False
         if bot.grip < .5 or getattr(bot, "release_pending", False):
-            # Only the measured, bounded package or a single rim grasp can
-            # traverse a hidden interval. No tilted handle carry is eligible.
-            payload = getattr(self, "_payload_radius", None)
+            payload = bound[1] if measured else getattr(self, "_payload_radius", None)
             if payload is None or np.linalg.norm(bot.p[:2] - base[:2]) <= radius + payload:
                 return False
         a = np.linspace(0., 2*np.pi, 24, endpoint=False)
@@ -1228,13 +1280,18 @@ class SolverV5(Execution):
         self, frame, candidates: list[vision.Rim], plate: np.ndarray | None, ref: SpatialRef
     ) -> vision.Rim | None:
         pred, anchors = ref.predicate, ref.anchors
-        if pred == "between" and set(anchors) == {"plate", "ramekin"}:
+        if pred in ("between", "not_between") and set(anchors) == {"plate", "ramekin"}:
             if plate is None:
                 return None
             dish = reacquire._small_dish(frame)
             if dish is None:
                 return None
             found = reacquire.between(candidates, plate, dish)
+            if pred == "not_between":
+                # Missing evidence for the positive relation cannot identify its complement.
+                if found is None or len(candidates) != 2:
+                    return None
+                return next(b for b in candidates if b is not found)
             if found is not None:
                 return found
             return vision.choose_bowl(frame, candidates, "between", plate)
@@ -1246,6 +1303,9 @@ class SolverV5(Execution):
             return vision.choose_bowl(frame, candidates, "cabinet", plate)
         if pred in ("on", "from") and anchor == "stove":
             return vision.choose_bowl(frame, candidates, "stove", plate)
+        if pred == "from" and anchor == "cookies_box" and plate is not None:
+            supported = [b for b in candidates if reacquire._matches_anchor(frame, b, "on_cookies", plate)]
+            return supported[0] if len(supported) == 1 else None
         if pred in ("next_to", "on") and anchor == "cookies_box":
             if plate is None:
                 plate = vision.find_plate(frame)
@@ -1610,6 +1670,12 @@ class SolverV5(Execution):
                 pinch_guard = BoxPinch.bind(item,self.frame,Scene(self.frame).table,self.capability)
                 if pinch_guard is not None:
                     box_pinches[item.name] = pinch_guard
+        from .thin_live import matches
+
+        thin_profiles = {} if matches(bot, self.goal, goals, parts, receiver, grasp_method) else None
+        # One pack commits free space for every item. A wide first placement
+        # can leave no reachable second placement after the first release.
+        joint_layout = self.rank_whole_layout and len(parts) > 1
         choice = pack_general(
             bot,
             basket,
@@ -1620,10 +1686,11 @@ class SolverV5(Execution):
             avoid_sides=self.goal.avoid_sides,
             approaches=eff_approaches,
             capability=self.capability,
-            successor_lookahead=self.successor_lookahead,
-            ranking_mode=self.ranking_mode,
+            successor_lookahead=joint_layout or self.successor_lookahead,
+            ranking_mode="successor_aware" if joint_layout else self.ranking_mode,
             observation_pose=self.clear,
             box_pinches=box_pinches,
+            thin_profiles=thin_profiles,
         )
         if choice is None:
             raise SolverBlocked(
@@ -1641,6 +1708,7 @@ class SolverV5(Execution):
         if part.kind == "box":
             self.box_signatures[part.name] = box_signature(self.frame, part)
         destination = basket.top + np.r_[choice.offset, 0.0]
+        placed_offset = choice.offset
         # A centered thin load in an unoccupied mouth can turn above the rim.
         # Offset grips and multi-item packs keep their original routing.
         central = (part.name in box_pinches and len(goals)==1 and not self.occupied_shapes
@@ -1650,7 +1718,16 @@ class SolverV5(Execution):
             opening_frame = self.frame
             opening_joints = bot.q.copy()
 
+        pinch_background = None
+
+        def observe_pinch():
+            nonlocal pinch_background
+            # At contact the forearm is well below its starting height. At
+            # lift it can occlude nearly the same rays as in the opening.
+            pinch_background = measured_arm_background(cloud, opening_frame, bot.observe(), opening_joints)
+
         def lift_cb(item, grasp, aim, above, rotation):
+            nonlocal placed_offset
             correction = self._check_package_load(item, grasp, aim, above, rotation)
             if correction is None:
                 return None
@@ -1668,7 +1745,8 @@ class SolverV5(Execution):
             if central:
                 if fit.offset is None:
                     return None
-                updated = measured_arm_background(cloud,opening_frame,bot.observe(),opening_joints)
+                prior = cloud if pinch_background is None else pinch_background
+                updated = measured_arm_background(prior, opening_frame, bot.observe(), opening_joints)
                 proposal = level_bin_entry(
                     Route.start(bot,capability=self.capability),above,aim,rotation,basket,item,grasp,cloud,
                     width=bot.width*self.capability.gripper_span_m, measured=fit.offset,
@@ -1730,17 +1808,38 @@ class SolverV5(Execution):
                         break
                 if sweep is None or not any(leg.get("load") or leg["fingers"] for leg in sweep):
                     break
+            if sweep and sweep[1].get("load") and not any(sweep[0].values()):
+                pending = [p for p in parts if p.name != item.name]
+                for shift in revised_bin_entries(basket, item, choice.offset, pending, occupied_arg, fit):
+                    points = [above + shift, aim + shift, above + shift]
+                    candidate = transfer_sweep(cloud, bot.p, points[0], points[1], rotation,
+                                               self.capability.tool_envelope_m, payload=payload,
+                                               offset=offset, error_m=fit.error_m)
+                    route, rejection = transfer_route(
+                        Route.start(bot, capability=self.capability), points, rotation,
+                        sweep=candidate, remaining=bot.limit-bot.steps, overhead=30,
+                    )
+                    if rejection is None:
+                        placed_offset = choice.offset + shift[:2]
+                        if fit.offset is not None:
+                            placed_offset = placed_offset + fit.offset[:2]
+                        bot.event("loaded_bin_route", item=item.name, measured_offset=fit.offset,
+                                  applied_correction=shift, offset_error_m=fit.error_m, source=fit.camera,
+                                  visible_sweep=candidate, points=points, feasible=True, cost=route.ticks+30,
+                                  remaining=bot.limit-bot.steps, revised_offset=placed_offset)
+                        return shift
             return None
-        if not groceries._transport(
-            bot,
-            part,
-            destination,
-            choice.landing,
-            cloud,
-            grasp_plan=choice.grasp,
-            box_pinch=box_pinches.get(part.name),
-            on_lift=lift_cb,
-        ):
+        if thin_profiles and part.name in thin_profiles:
+            from .thin_live import transport
+
+            moved = transport(self, choice, destination, cloud, thin_profiles[part.name], lift_cb)
+        else:
+            moved = groceries._transport(
+                bot, part, destination, choice.landing, cloud, grasp_plan=choice.grasp,
+                box_pinch=box_pinches.get(part.name), on_lift=lift_cb,
+                on_pinch=observe_pinch if central else None,
+            )
+        if not moved:
             raise SolverBlocked(
                 f"package transfer interrupted for {part.name}",
                 category="motion_stalled",
@@ -1770,8 +1869,18 @@ class SolverV5(Execution):
                   current=basket.top, current_step=self.frame_step)
         self.measure(receiver, "rim", basket.top, 0.006)
         half_ext = package_footprint_half_extents(part)
-        self.occupied_shapes[part.name] = (choice.offset, half_ext, part.kind)
-        self.occupied[part.name] = (choice.offset, float(np.min(half_ext)))
+        self.occupied_shapes[part.name] = (placed_offset, half_ext, part.kind)
+        self.occupied[part.name] = (placed_offset, float(np.min(half_ext)))
+        paired_tops = {}
+        if (overhead_bin is not None and len(self.occupied_shapes) == 2
+                and {s[2] for s in self.occupied_shapes.values()} == {"bottle", "carton"}):
+            old = [(bin_presence_offset(overhead, overhead_bin, xy, ext, kind), ext)
+                   for xy, ext, kind in self.occupied_shapes.values()]
+            if all(xy is not None for xy, _ in old) and not separate_observations(*old[0], old[1:]):
+                paired_tops = separated_tall_tops(((overhead, overhead_bin), (self.frame, basket)),
+                                                   self.occupied_shapes)
+                bot.event("bin_top_separation", confirmed=bool(paired_tops), current=paired_tops,
+                          overhead_step=overhead_step, observed_at=self.frame_step)
 
         # Verify newly placed and previously placed items in bin from REAL RGB-D observations.
         # NEVER fabricate `measured = expected` when perception fails!
@@ -1793,7 +1902,11 @@ class SolverV5(Execution):
                 return bin_presence_offset(frame, anchor, expected, ext, kind)
 
             anchor = overhead_bin
-            xy = locate(overhead, anchor)
+            if name in paired_tops:
+                camera, obs_tick, anchor = "agentview", self.frame_step, basket
+                xy = paired_tops[name]
+            else:
+                xy = locate(overhead, anchor)
             if xy is None:
                 camera = "agentview"
                 obs_tick = self.frame_step
@@ -1902,10 +2015,22 @@ class SolverV5(Execution):
 
         self.measure(goal.target.label, part_label, target_xyz, 0.010)
         destination = target_xyz
+        box_pinch = (BoxPinch.bind(part, self.frame, Scene(self.frame).table, self.capability)
+                     if part.kind == "box" else None)
         side = None
-        if (self.landing_mode == "cond" and target_role in ("plate", "left_plate", "right_plate")
+        if (target_role in ("plate", "left_plate", "right_plate")
                 and part.kind == "box" and grasp_method == "tilted"):
             side = sightline_side(self.bottle_profile, part.top, target_xyz)
+            # The end pinch cannot establish pad-only contact and stable
+            # support in this corridor. Changing the landing mode cannot fix it.
+            if side is not None and box_pinch is not None:
+                raise SolverBlocked(
+                    "protected side placement lacks a qualified end grasp",
+                    category="capability_missing",
+                    evidence={"item": item_name, "target": target_role, "recoverable": False},
+                )
+            if self.landing_mode != "cond":
+                side = None
             if side is not None:
                 destination = side_landing(target_xyz, support_radius, part.span, side, self.bottle_profile.origin)
                 bot.event("side_landing", center=target_xyz, destination=destination, radius=support_radius)
@@ -1917,8 +2042,6 @@ class SolverV5(Execution):
         tilted_grasp = constrained_package_grasp(
             part, cloud, avoid_sides=avoid, approach="tilted", prefer_end=side is not None,
         )
-        box_pinch = (BoxPinch.bind(part,self.frame,Scene(self.frame).table,self.capability)
-                     if part.kind == "box" else None)
         if side is not None and tilted_grasp is not None and box_pinch is None:
             # Raise the grasp on the box, not the box over its support.
             # The contactable side and calibrated pads limit this adjustment.
@@ -1965,6 +2088,12 @@ class SolverV5(Execution):
                 and tilted_risk < top_risk
                 and self.goal.approaches.get(item_name) != "top"
             )
+            if (top_blocked and box_pinch is not None and top_grasp is not None
+                    and box_pinch.adjust(tilted_grasp, cloud) is None
+                    and box_pinch.adjust(top_grasp, cloud) is not None):
+                # The coarse count ranked an infeasible tilted pinch first.
+                # The calibrated vertical sweep and the pad checks still apply.
+                top_blocked = False
             bot.event(
                 "package_preflight",
                 item=item_name,
@@ -1997,20 +2126,7 @@ class SolverV5(Execution):
             for yaw_cand in narrow_yaws:
                 grasp_candidates.append((upright_grip, down(yaw_cand), 0))
 
-        w4 = None
-        if side is not None and box_pinch is not None:
-            from .plate_trial import select
-            w4=select(self.frame,box_pinch,target_xyz,support_radius,side,cloud,avoid=avoid)
-            if w4 is None:
-                raise SolverBlocked("no qualified side approach",category="geometric_conflict")
-            grasp_candidates=[(w4.grip,w4.orientation,0)]
-            inset=part.top[2]-w4.grip[2]
-            destination=w4.center
-            landing=w4.landing
-            item_height=part.top[2]-box_pinch.level
-            bot.event("side_trial",target=w4.target,rotation=w4.release,grasp=w4.grip,source=w4.orientation,
-                      center=destination,landing=landing,margin_mm=w4.margin,nominal_drop_m=w4.drop)
-        elif box_pinch is not None:
+        if box_pinch is not None:
             grasp_candidates = [adjusted for g in grasp_candidates
                                 if (adjusted := box_pinch.adjust(g, cloud)) is not None]
             if not grasp_candidates:
@@ -2177,8 +2293,6 @@ class SolverV5(Execution):
                     alt_aim = np.r_[destination[:2] + off[:2], destination[2] + landing]
                     place_options.append((r_alt, r_alt, _target_hand_risk(alt_aim, r_alt)))
                 place_options.sort(key=lambda item: (item[2], 0 if item[0] is None else 1))
-            if w4 is not None:
-                place_options=[(w4.release,w4.release,_target_hand_risk(w4.target,w4.release))]
             for place_R_opt, eff_R, t_risk in place_options:
                 if place_R_opt is None:
                     aim = base_aim
@@ -2204,7 +2318,7 @@ class SolverV5(Execution):
                         beside = np.r_[.13 * side, 0.]
                         span = abs((eff_R @ R.T)[:2, :2]) @ part.span
                         load_offset = np.r_[destination[:2] - aim[:2], inset]
-                        for rise in ((w4.hover-aim[2],) if w4 is not None else (.035, .045, .055)):
+                        for rise in (.035, .045, .055):
                             approach = aim + [0., 0., rise]
                             entry = [np.r_[aim[:2], z] + beside, approach + beside]
                             dz = plate_release_rise(
@@ -2354,7 +2468,7 @@ class SolverV5(Execution):
                     abs(rel[:2, :2]) @ part.span, item_height,
                     np.r_[destination[:2] - low[:2], inset], self.carried_fit.error_m,
                 )
-                clear = clear and dz is not None and (w4 is None or dz==0.)
+                clear = clear and dz is not None
                 bot.event("side_entry", side=side, via=chosen_via, high=high, clear=clear, rise_m=dz)
                 if not clear:
                     return None
@@ -2392,7 +2506,6 @@ class SolverV5(Execution):
             place_orientation=chosen_place_R,
             on_lift=check_lift,
             via_points=chosen_via,
-            protected_side=w4 is not None,
         ):
             raise SolverBlocked(
                 f"transfer interrupted for {item_name}->{target_role}",
@@ -2566,6 +2679,10 @@ class SolverV5(Execution):
                 ):
                     raise SolverBlocked("unsafe lateral pinch",category="geometric_conflict")
                 end[:2] += start[:2] - source_xy
+                # Bound the actual off-centre footprint, with 6 mm load
+                # error and another 3 mm for tracking and discretization.
+                extent = np.linalg.norm(part.span / 2 + abs(start[:2] - part.top[:2]))
+                self._pinch_envelope = R, float(extent + .009)
                 bot.event("lateral_box_pickup", entry=entry, approach=approach, pinch=start, departure=departure)
         loaded = departure[-1] if departure else start
         if profiles and origin is not None and np.isfinite(origin).all():
@@ -2853,19 +2970,29 @@ class SolverV5(Execution):
         return accept
 
     def _rim_transfer_v5(
-        self, rim, target, *, facing=0, offset=0.0, suffix=(), reserve=0, avoid_sides=(), grasp_side=None, plate=None
+        self, rim, target, *, facing=0, offset=0.0, suffix=(), reserve=0, avoid_sides=(), grasp_side=None, plate=None,
+        drawer_bounds=None, stove=False,
     ):
+        from ..libero40.experience import RIM_SLIP_M
+
         bot = self.bot
         cloud = groceries._obstacle_cloud(self.frame, bot.p, {})
 
         def sweep_for(item, plan, start, shift):
-            # The insertion corridor and contact at the seat have their own
-            # geometry. Here only the free horizontal leg must clear obstacles.
-            return transfer_sweep(
-                cloud, start, plan.transit, plan.release, plan.R, self.capability.tool_envelope_m,
-                payload=np.array([item.radius, item.radius, .051]),
-                offset=item.center - plan.grip + shift, error_m=.003, transit_only=True,
-            )
+            path = [start, plan.transit]
+            if plan.side_entry is not None:
+                path.extend(plan.descent)
+            checks = []
+            for a, b in zip(path, path[1:]):
+                sweep = transfer_sweep(
+                    cloud, a, b, plan.release, plan.R, self.capability.tool_envelope_m,
+                    payload=np.array([item.radius, item.radius, .051]),
+                    offset=item.center - plan.grip + shift, error_m=.003, transit_only=True,
+                )
+                if not sweep:
+                    return None
+                checks.extend(sweep)
+            return checks
 
         accept = self._rim_accept_with_constraints(rim, suffix, reserve, avoid_sides, grasp_side, sweep_for)
 
@@ -2880,6 +3007,35 @@ class SolverV5(Execution):
             height = float(handle[2] + .036 + np.hypot(2 * rim.radius, .051) + .008)
             transit_floor = max(transit_floor, height)
             bot.event("source_clearance", source=source, min_tcp_z=height)
+
+        drawer_exit = None
+        side_entry = None
+        if stove and rim.normal[2] > .98:
+            route = vision.stove_entry(cloud, target, rim.radius)
+            if route is not None:
+                target, side_entry, transit_floor = route
+                bot.event("stove_side_entry", target=target, offset=side_entry, min_tcp_z=transit_floor)
+        travel = target[:2] - rim.center[:2]
+        distance = np.linalg.norm(travel)
+        if plate is not None and sources and distance > .001:
+            # A tall drawer face can obstruct the palm at the plate. Keep
+            # any existing neighbour offset and never compound two offsets.
+            drawer_exit = np.zeros(3)
+            if np.linalg.norm(target[:2] - plate[:2]) < 1e-6:
+                drawer_exit[:2] = travel * (.016 / distance)
+        elif plate is not None and rim.normal[2] > .98 and distance > .001:
+            # Reserve the full bowl height, vertical slip and tracking error
+            # above visible obstacles before committing to a pinch. Enclose
+            # the square sweep plus the lateral correction band in a disk.
+            local = cloud[:, :2] - rim.center[:2]
+            t = np.clip((local @ travel) / (distance * distance), 0., 1.)
+            radial = np.linalg.norm(local - t[:, None] * travel, axis=1)
+            corridor = (radial <= np.sqrt(2.) * (rim.radius + .003) + .009) & np.isfinite(cloud[:, 2])
+            if np.any(corridor):
+                height = float(cloud[corridor, 2].max() + .051 + RIM_SLIP_M + .003 + .004)
+                if height > .225:
+                    transit_floor = height
+                    bot.event("rim_corridor_clearance", min_tcp_z=height)
 
         def crossed():
             self.refresh("inspect source drawer after transit")
@@ -2903,9 +3059,10 @@ class SolverV5(Execution):
                     deadband = 0.006 if plan.entry_offset else 0.002
                     if deadband < np.linalg.norm(shift[:2]) < 0.009:
                         delta[:2] = -shift[:2]
-                    plan = bowls.Transfer(
-                        plan.R, plan.grip, plan.release + delta, plan.high, plan.risk, plan.entry_offset
-                    )
+                        if drawer_bounds is not None:
+                            lip, closed = drawer_bounds
+                            delta = lip.bounded_shift(target, closed, delta)
+                    plan = replace(plan, release=plan.release + delta)
                     bot.event("load", item="bowl", camera=camera, shift=shift, correction=delta)
                     break
             else:
@@ -2916,8 +3073,6 @@ class SolverV5(Execution):
                 if count < 30:
                     return None
             if self.lesson:
-                from ..libero40.experience import RIM_SLIP_M
-
                 height, reason = self.lesson.select(
                     measured, constrained=bool(plan.entry_offset), closing=bool(suffix)
                 )
@@ -2930,9 +3085,7 @@ class SolverV5(Execution):
                     chosen_m=height,
                     target=release,
                 )
-                plan = bowls.Transfer(
-                    plan.R, plan.grip, release, plan.high, plan.risk, plan.entry_offset
-                )
+                plan = replace(plan, release=release)
             if plan.entry_offset and facing < 0:
                 # Measured displacement affects both the payload envelope and TCP.
                 if measured is None:
@@ -2952,6 +3105,9 @@ class SolverV5(Execution):
                           points=[plan.transit, *plan.descent], reserve=reserve)
             # Wall-only fits do not locate the centre. Bound the entire
             # tilted bowl from the pinch instead of inventing a measured shift.
+            if measured is None and plan.side_entry is not None:
+                bot.event("loaded_rejected", reason="unmeasured side entry")
+                return None
             if measured is None:
                 radius = float(np.hypot(2 * item.radius, .051))
                 sweep = transfer_sweep(
@@ -2985,6 +3141,7 @@ class SolverV5(Execution):
             on_lift=lifted,
             transit_floor=transit_floor,
             on_transit=crossed if sources else None,
+            drawer_exit=drawer_exit, side_entry=side_entry,
         ):
             raise SolverBlocked(
                 "rim transfer interrupted or no feasible grasp",
@@ -3017,12 +3174,55 @@ class SolverV5(Execution):
         self.measure(target_role, "rail", bar, 0.008)
         return roof, bar, closed, 1 if roof[1] < 0 else -1
 
+    def _open_oblique_drawer(self, goal, level, rails):
+        bot = self.bot
+        target_role = goal.subject.role
+        bar, closed, axis = rails
+        opening = 0. if level == "top" else float((bar - closed) @ axis)
+        self.measure(target_role, "rail", bar, .008)
+        if opening < .135:
+            tangent = np.array([axis[1], -axis[0], 0.])
+            for bowl in vision.rims(self.frame):
+                rel = bowl.center - bar
+                if (abs(rel @ tangent) < .125 + bowl.radius and -.035 < rel @ axis < .19 + bowl.radius
+                        and (-.18 if level == "top" else -.10) < rel[2] < .11):
+                    raise SolverBlocked("bowl in oblique drawer path", category="geometric_conflict",
+                                        alternatives=("prefer_order",))
+            path = bowls.oblique_pull_path(bot, self.frame, bar, axis)
+            if path is None or abs(opening) > .012:
+                raise SolverBlocked("no reachable closed drawer pull", category="geometric_conflict")
+            if not bowls.pull_oblique(bot, path, axis, level):
+                raise SolverBlocked("incomplete drawer approach or exit", category="motion_stalled")
+            self.refresh("measure oblique drawer travel")
+            observed = vision.oblique_rails(self.frame, level, after_pull=True)
+            if (observed is None or np.linalg.norm(observed[1] - closed) > .008
+                    or np.linalg.norm(observed[2] - axis) > .05 or abs((observed[0]-bar) @ tangent) > .008):
+                raise SolverBlocked("missing oblique rail reference", category="insufficient_evidence")
+            opening = float((observed[0] - (bar if level == "top" else closed)) @ axis)
+        self.verify_goal(goal, opening >= .135, opening=opening, axis=axis)
+
     def _execute_prismatic_drawer_open(self, candidate: SkillCandidate) -> None:
         goal = candidate.primary_goal
         bot = self.bot
         target_role = goal.subject.role
         level = target_role.split("_")[0]
-        roof, bar, closed, facing = self._rails(target_role)
+        if self._before_drawer_pull is None and any(g.verb == "turn_on" for g in self.goal.goals):
+            self._before_drawer_pull = self.frame
+        try:
+            roof, bar, closed, facing = self._rails(target_role)
+        except SolverBlocked:
+            # Insertion and closure use an axis-aligned fixture model. Only a
+            # standalone open goal can use the oblique pull without that model.
+            if target_role not in ("top_drawer", "middle_drawer") or any(
+                (g.target and g.target.role == target_role)
+                or (g.verb == "close" and g.subject.role == target_role) for g in self.goal.goals
+            ):
+                raise
+            rails = vision.oblique_rails(self.frame, level)
+            if rails is None:
+                raise
+            self._open_oblique_drawer(goal, level, rails)
+            return
         opening = facing * (bar[1] - closed[1])
 
         # Check if any bowl is inside the swept corridor when a bowl placement follows
@@ -3036,6 +3236,13 @@ class SolverV5(Execution):
         if opening < required:
             if facing != 1:
                 raise SolverBlocked("unsupported pull direction", category="geometric_conflict")
+            if level == "bottom":
+                gap = drawer_plate_clearance(Scene(self.frame), roof, bar, facing, .171)
+                if gap is not None and gap < .002 + self.goal.clearance_m:
+                    raise SolverBlocked(
+                        "plate in low drawer sweep", category="geometric_conflict",
+                        evidence={"vertical_clearance_m": gap, "recoverable": False},
+                    )
             anchor = rim.center if rim is not None else None
             if rim is not None:
                 self.measure("bowl", "rim", rim.center, 0.01)
@@ -3080,7 +3287,26 @@ class SolverV5(Execution):
                         self._rim_transfer_v5(rim, anchor, reserve=820)
                         self.refresh("directive temporary placement")
 
-            bar = bowls._open_drawer(bot, roof, bar, level)
+            check_lower = None
+            if level == "middle":
+                lower = vision.rail(self.frame, roof, "bottom")
+                if lower is not None:
+                    gap = drawer_plate_clearance(Scene(self.frame), roof, lower, facing, .171)
+                    if gap is not None and gap < .002 + self.goal.clearance_m:
+                        initial = bowls.lower_face(self.frame, roof, lower)
+                        if initial is None:
+                            raise SolverBlocked("lower drawer front unobserved", category="insufficient_evidence")
+
+                        def check_lower(frame):
+                            seen = bowls.lower_face(frame, roof, lower)
+                            shift = None if seen is None else seen - initial
+                            bot.event("lower_drawer_motion", shift_m=shift, vertical_clearance_m=gap)
+                            return shift is not None and abs(shift) < .002
+
+            bar = bowls._open_drawer(bot, roof, bar, level, check_lower=check_lower)
+            if bar is None and check_lower is not None:
+                raise SolverBlocked("unverified independent drawer travel", category="geometric_conflict",
+                                    evidence={"recoverable": False})
             if bar is None or not bot.move(bot.p, down(np.pi / 2)):
                 raise SolverBlocked(
                     "unconfirmed drawer pull",
@@ -3300,7 +3526,7 @@ class SolverV5(Execution):
                 ):
                     raise SolverBlocked("tilted rim transfer failed", category="motion_stalled")
             else:
-                self._rim_transfer_v5(rim, target, avoid_sides=avoid_sides, grasp_side=grasp_side)
+                self._rim_transfer_v5(rim, target, avoid_sides=avoid_sides, grasp_side=grasp_side, stove=True)
             self.refresh("stove release", clear=True)
             placed, _ = self.bind_bowl_for_goal(goal, near=target)
             self.measure(goal.subject.label, "rim", placed.center, 0.01)
@@ -3442,6 +3668,15 @@ class SolverV5(Execution):
             )
         else:
             target, offset = bowls._drawer_target(bar, closed, roof, facing), 0.0
+        lip = bowls.DrawerLip.measure(self.frame, bar, facing, rim, target)
+        if lip is None:
+            raise SolverBlocked("drawer inner face unobserved", category="insufficient_evidence")
+        original = target
+        if facing > 0:
+            target = lip.landing(target, closed)
+            target = lip.lower_over_visible_floor(self.frame, target)
+        self.bot.event("drawer_lip", depth=lip.depth, facing=facing,
+                       planned=lip.clearance(bar, target, rim.radius), adjustment=target-original)
         suffix = ()
         if close:
             if facing != -1:
@@ -3454,6 +3689,7 @@ class SolverV5(Execution):
             offset=offset,
             suffix=suffix,
             reserve=240 if close else 0,
+            drawer_bounds=(lip, closed) if facing > 0 else None,
             avoid_sides=avoid_sides,
             grasp_side=grasp_side,
         )
@@ -3471,9 +3707,16 @@ class SolverV5(Execution):
 
         placed, _ = self.bind_bowl_for_goal(goal, near=target)
         self.measure(goal.subject.label, "rim", placed.center, 0.01)
+        if close:
+            end = vision.rail(self.frame, roof, target_role.split("_")[0])
+        gap = lip.released_clearance(end, placed)
+        inside = bool(np.linalg.norm(placed.center[:2] - target[:2]) < 0.052)
+        clear = gap is not None and gap > .001
         self.verify_goal(
             goal,
-            bool(np.linalg.norm(placed.center[:2] - target[:2]) < 0.052),
+            inside if clear or not inside else None,
+            diagnosis="drawer_wall_clearance_unknown" if inside and not clear else None,
+            wall_clearance=gap,
             observed=placed.center,
         )
 
@@ -3896,6 +4139,7 @@ class SolverV5(Execution):
             except Exception:
                 scene = None
             if scene is not None:
+                blocked_rims = []
                 for g in mug_goals:
                     try:
                         ckey, cup = self._bind_mug_by_role(scene, g.subject.role)
@@ -3925,6 +4169,18 @@ class SolverV5(Execution):
                         rim_obstructed=obs_pts >= 35,
                         handle_visible=handle_info is not None,
                     )
+
+                    if obs_pts >= 35:
+                        blocked_rims.append((g, cup, rim_side))
+                # Two blocked default headings are not proof that both rims
+                # are unusable. Reuse the single-cup candidates before ranking.
+                if (self.rank_whole_layout and not self.successor_lookahead
+                        and len(blocked_rims) == 2 and independent_mug_pair(self.goal, pending)):
+                    for g, cup, side in blocked_rims:
+                        angle, hits = self._rim_heading(scene, cup, side, g)
+                        hints[g.subject.role].update(rim_obstructed=hits >= 35, rim_obstacle_points=hits)
+                        self.bot.event("paired_rim_probe", role=g.subject.role, angle=angle,
+                                       rim_obstacle_points=hits, rim_obstructed=hits >= 35)
 
         pkg_roles = {
             "alphabet_soup",
@@ -4008,7 +4264,9 @@ class SolverV5(Execution):
             side = -1
 
         z = cup.z - .024
-        end_z = z + float(target_xyz[2]) - scene.table + .004
+        seat_z = z + float(target_xyz[2]) - scene.table
+        end_z = seat_z + .004
+        on_plate = goal.target.role in ("plate", "left_plate", "right_plate")
         travel = max(end_z + .078, .198)
         # Public RGB-D transit-corridor clearance check: if another tall object sits between
         # cup and target surface, elevate transit above it rather than clipping sideways.
@@ -4067,8 +4325,10 @@ class SolverV5(Execution):
                         ):
                             continue
                     mid_pts = (via_p,) if via_p is not None else ()
+                    # Check reachability down to the deepest possible release.
+                    landing = above(end_p, seat_z) if on_plate else end_p
                     poses_p = (pregrasp, start_p, above(start_p, h_cand), *mid_pts,
-                               above(end_p, h_cand), end_p + [0., 0., .036], end_p, above(end_p, h_cand))
+                               above(end_p, h_cand), end_p + [0., 0., .036], landing, above(end_p, h_cand))
                     vis_risk = 0.0
                     if predict_vis:
                         vis_risk = max(
@@ -4093,7 +4353,9 @@ class SolverV5(Execution):
                                 order=(goal.subject.role,),
                                 method="mug_rim_pinch",
                                 legs=(((*entry, *poses_p), cand_R),),
-                                ordering_score=-float(obs_pts),
+                                # The current carry must keep the stationary cup
+                                # observable. Prefer a clear view at equal grasp risk.
+                                ordering_score=-float(obs_pts) - .5 * (vis_risk >= 1.),
                                 clearance_kind="non_metric_pixel_count",
                                 visibility_risk=float(vis_risk),
                                 grasp_risk=int(obs_pts),
@@ -4147,22 +4409,8 @@ class SolverV5(Execution):
             self.bot.event("cup_approach", waypoints=entry)
             for waypoint in entry:
                 goto(self.bot, waypoint, chosen_R)
-        if chosen_via is None:
-            kitchen_transfer(self.bot, start, end, chosen_R, chosen_travel)
-        else:
-            pinch(self.bot, start, chosen_R, approach=0.086)
-            goto(self.bot, above(start, chosen_travel), chosen_R, 0.005)
-            if self.bot.width < 0.035:
-                raise Unresolved("lost lift")
-            goto(self.bot, chosen_via, chosen_R, 0.006)
-            if self.bot.width < 0.035:
-                raise Unresolved("lost carry")
-            goto(self.bot, above(end, chosen_travel), chosen_R, 0.006)
-            if self.bot.width < 0.035:
-                raise Unresolved("lost carry")
-            goto(self.bot, end + [0, 0, 0.036], chosen_R, 0.006)
-            goto(self.bot, end, chosen_R, 0.0028, contact=0.013)
-            let_go(self.bot, above(end, chosen_travel), chosen_R)
+        kitchen_transfer(self.bot, start, end, chosen_R, chosen_travel, via=chosen_via,
+                         rim_seat=above(end, seat_z) if on_plate else None)
         self.refresh("mug rim release")
         after = public_binding.visible_scene(self.frame) if adjacent else Scene(self.frame)
         after_mugs = self._detect_mugs_all_colors(after)
@@ -4341,15 +4589,27 @@ class SolverV5(Execution):
         pot = unplaced[0]
         source_xy = pot[0][:2].copy()
         if total_pots == 2:
-            offsets = ((-0.044, -0.024), (0.044, 0.024))
-            offset = offsets[min(self.pot_slots_used, 1)]
+            from ..libero40.kettle_release import landing_pair
+
+            if self.pot_slots_used == 0:
+                if len(unplaced) != 2:
+                    raise Unresolved("both pot handles required before first placement")
+                self.fixtures["pot_landings"] = landing_pair(unplaced[1])
+            if "pot_landings" not in self.fixtures or self.pot_slots_used >= 2:
+                raise Unresolved("unverified pot landing order")
+            offset = self.fixtures["pot_landings"][self.pot_slots_used]
         else:
             offset = (0.0, 0.0)
         self.measure(goal.subject.label, "pot_handle", pot[1], 0.010)
         self.measure(target_role, "flat_surface", target_xyz, 0.010)
         self.invalidate_role(goal.subject.label, reason="pot_handle_transfer")
         landing = target_xyz + [offset[0], offset[1], 0.0]
-        kitchen.kettle(self.bot, pot, landing, scene.table)
+        prior = None
+        if self.placed_pot_xy:
+            from ..libero40.kettle_release import prior_envelope
+
+            prior = prior_envelope(self.frame, self.placed_pot_xy[-1], landing[2])
+        kitchen.kettle(self.bot, pot, landing, scene.table, prior=prior)
         self.pot_slots_used += 1
         self.placed_pot_xy.append(np.asarray(landing[:2], float).copy())
         self.refresh("pot release")
@@ -4540,17 +4800,12 @@ class SolverV5(Execution):
         angle = door.door_angle(scene, oven)
         color_key, cup = self._bind_mug_by_role(scene, goal.subject.role)
         neighbours = [c for k, c in self._detect_mugs_all_colors(scene).items() if k != color_key]
-        if close:
+        if close or angle > -2.0:
             for other in neighbours:
-                margin = swing_margin(other.xy - oven.hinge, other.radius,
-                                      np.linalg.norm(oven.door - oven.hinge), min(angle, -2.06))
-                bot.event("swing_margin", margin=margin, hinge=oven.hinge, obstacle=other.xy)
-                if margin <= 0:
-                    raise SolverBlocked(
-                        "protected object in closing sector",
-                        category="geometric_conflict",
-                        evidence={"margin_m": margin, "recoverable": False},
-                    )
+                # For insertion alone the open leaf moves away from the closed
+                # position. Only reserve the return arc for a requested closure.
+                _check_door_clearance(bot, scene, oven, other, min(angle, -2.06),
+                                      end_angle=0. if close else angle)
         if angle > -2.0:
             door.sweep_door(bot, oven, angle, opening=True)
             # Record door-opening open() so a pre-pick planning error is not misattributed as payload release_unknown.
@@ -4568,6 +4823,10 @@ class SolverV5(Execution):
             capability=self.capability, ranking_mode=self.ranking_mode,
         )
         bot.event("carry_corridor", offset=move.bypass, neighbours=len(neighbours))
+        if move.part == "handle" and move.mid_rot is None:
+            reach = np.linalg.norm(move.pick[:2] - cup.xy) + cup.radius
+            vertical = max(cup.z - move.pick[2], move.pick[2] - scene.table)
+            self._pinch_envelope = move.jaw, float(np.hypot(reach, vertical) + .015)
         self.measure(goal.subject.role, move.part, move.pick, 0.008)
         self.measure(goal.target.role, "entry", move.entry, 0.010)
         self.fixtures[goal.target.role] = move.fixture
@@ -4818,6 +5077,14 @@ class SolverV5(Execution):
         else:
             fixture = self.fixtures[target_role]
 
+        if self.stationary_mugs:
+            self.refresh("check bystanders before door sweep")
+            self._check_explicit_protections(stage="before_door_sweep")
+            scene = Scene(self.frame)
+            angle = door.door_angle(scene, fixture)
+            for role in self.stationary_mugs:
+                _, other = self._bind_mug_by_role(scene, role)
+                _check_door_clearance(bot, scene, fixture, other, angle)
         self.invalidate_role(
             target_role,
             reason="hinged_door_close",
@@ -4834,14 +5101,17 @@ class SolverV5(Execution):
         goal = candidate.primary_goal
         bot = self.bot
         scene = Scene(self.frame)
-        stove = scene.stove()
+        stove = scene.stove(before_pull=self._before_drawer_pull)
         self.measure(goal.subject.role, "dial", stove.dial, 0.01)
         if not scene.lit(stove.burner):
             kitchen.activate(bot, stove)
         self.refresh("dial activated")
         seen = Scene(self.frame)
-        final = seen.stove()
-        angle = (final.yaw - stove.yaw + np.pi / 2) % np.pi - np.pi / 2
+        try:
+            yaw = seen.stove().yaw
+        except Unresolved:
+            yaw = seen.turned_bar_yaw(stove, before=scene)
+        angle = (yaw - stove.yaw + np.pi / 2) % np.pi - np.pi / 2
         self.verify_goal(
             goal, bool((angle > 0.3 or scene.lit(stove.burner)) and seen.lit(stove.burner)), angle_rad=angle
         )
@@ -4856,7 +5126,10 @@ class SolverV5(Execution):
         start = plates[0].xy
         started = bot.steps
         try:
-            target_xy = push_along_corridor(bot, scene, state_machine=self.contact_state)
+            target_xy = push_along_corridor(
+                bot, scene, state_machine=self.contact_state,
+                follow_contact=any(g.key != goal.key for g in self.remaining()),
+            )
             end = plate_center(bot)
         except Unresolved as exc:
             if bot.steps == started:
@@ -5022,6 +5295,7 @@ class SolverV5(Execution):
             raise
         finally:
             self._payload_radius = None
+            self._pinch_envelope = None
             self.bot.event("skill_exit", skill=candidate.skill.name, position=self.bot.p,
                            elapsed_ticks=self.bot.steps - start, remaining=self.bot.limit - self.bot.steps,
                            witnesses=effects, stop_reason=reason)
@@ -5037,6 +5311,7 @@ class SolverV5(Execution):
             self.capability,
             scene_hints=scene_hints,
             successor_lookahead=self.successor_lookahead,
+            rank_whole_layout=self.rank_whole_layout,
         )
         if decision is None:
             raise SolverBlocked(
@@ -5195,6 +5470,7 @@ def solve_v5(
     landing_mode: str = "cond",
     successor_lookahead: bool = True,
     ranking_mode: str | None = None,
+    rank_whole_layout: bool = False,
     local_only: bool = False,
     author_channel_available: bool = True,
 ) -> bool:
@@ -5385,6 +5661,7 @@ def solve_v5(
                         successor_lookahead=successor_lookahead,
                         local_only=local_only,
                         ranking_mode=ranking_mode or ("successor_aware" if successor_lookahead else "current_only"),
+                        rank_whole_layout=rank_whole_layout,
                         author_channel_available=author_channel_available,
                     )
                     session.check_opening_protection()

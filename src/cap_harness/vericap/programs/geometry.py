@@ -13,11 +13,12 @@ from scipy.spatial import ConvexHull
 from scipy.spatial.transform import Rotation
 
 from ..libero40 import groceries
+from ..libero40.finger_sweep import _FINGER, _PAD, HAND, plate_finger_sweep
 from ..libero40.kitchen_vision import Unresolved
 from ..libero40.motion import HIGH, LOW, down, kinematics
 from .capabilities import EmbodimentCapability, resolve_bot_capability
 from .carried_planner import CandidateSpec, conservative_clearance, select_candidate
-from .transfer_evidence import _segment_hits, jaw_basis, transfer_sweep
+from .transfer_evidence import _segment_hits, jaw_basis, separate_observations, transfer_sweep
 
 
 def sightline_side(profile, source, target):
@@ -130,31 +131,6 @@ def side_landing(center, radius, span, side, camera):
     return center + np.r_[side * min(.008, spare, distance), 0.]
 
 
-# Public Panda finger.stl collision vertices (mm), relative to the LIBERO
-# grip site at 97 mm. The finger joint origin is 52.4 mm from right_hand.
-_FINGER = (np.array([
-    [-10.47945, 16.10156, 18.98817],
-    [-10.40127, 26.30941, 0.16651],
-    [-10.38885, 25.22027, 19.18762],
-    [-10.38718, 2.53418, 0.13170],
-    [-8.84118, 13.91758, 50.58936],
-    [-8.73040, -0.02353, 36.16484],
-    [-8.62294, -0.05680, 50.95282],
-    [-7.77838, 14.21821, 52.36592],
-    [-5.48142, -0.09112, 53.72471],
-    [-5.27792, 14.29311, 53.84903],
-    [5.83983, 14.27429, 53.80345],
-    [6.13802, -0.02060, 53.57762],
-    [8.61608, 13.98872, 51.32792],
-    [8.69277, -0.13264, 50.16623],
-    [10.35996, 26.40338, 0.15463],
-    [10.40047, 25.25341, 19.03659],
-    [10.44862, 2.58330, 0.14680],
-    [10.49482, 15.10264, 18.43559],
-]) - [0., 0., 44.6]) / 1000
-_PAD = np.stack(np.meshgrid([-.008, .008], [-.0005, .0075], [-.0116, .0044]), axis=-1).reshape(-1, 3)
-
-
 def pad_coverage(part, thickness, grip, rotation, capability):
     """Minimum fraction of each Panda pad projected onto the aligned box side.
 
@@ -264,9 +240,17 @@ class BoxPinch:
         sign = np.sign(grip[0]-self.part.top[0])
         if jaw_basis(old) is None:
             return None
+        angles = (.10, .16, .22, .26, .30, .32, .34, .35) if tilt and sign else ((.10,) if tilt else (0.,))
+        for angle in angles:
+            choice = self._at_angle(grip, old, risk, cloud, sign, angle)
+            if choice is not None:
+                return choice
+        return None
+
+    def _at_angle(self, grip, old, risk, cloud, sign, angle):
         orientation = down(pi/2)
-        if tilt:
-            orientation = Rotation.from_rotvec([0.,np.copysign(.10,sign),0.]).as_matrix() @ orientation
+        if angle:
+            orientation = Rotation.from_rotvec([0.,np.copysign(angle,sign),0.]).as_matrix() @ orientation
         if old[1,1]>0:
             orientation = orientation @ np.diag([-1.,-1.,1.])
         height = self.part.top[2]-self.ceiling
@@ -279,13 +263,23 @@ class BoxPinch:
                          key=lambda d:-min(ceiling-d,d-required))
         if not choices and required < ceiling:
             choices = [(required+ceiling)/2]
-        for depth in choices:
-            target = np.r_[grip[:2],self.part.top[2]-depth]
-            if not self.check(target,orientation,target,orientation)["allowed"]:
-                continue
-            if not self.source_clear(cloud,target,orientation):
-                continue
-            return target,orientation,risk
+        # The coarse approach scores at a steeper tilt than the calibrated
+        # pinch. If flattening it blocked the palm, move along the same end.
+        offsets = [0.]
+        if angle and sign and choices:
+            edge = self.part.span[0] / 2 - abs(grip[0] - self.part.top[0])
+            spare = edge - np.max(abs(_PAD[:, 0])) - .0025
+            offsets.extend(sign * np.arange(.002, spare + 1.e-10, .002))
+            if spare > abs(offsets[-1]) + 1.e-6:
+                offsets.append(sign * spare)
+        for dx in offsets:
+            for depth in choices:
+                target = np.array([grip[0] + dx, grip[1], self.part.top[2] - depth])
+                if not self.check(target,orientation,target,orientation)["allowed"]:
+                    continue
+                if not self.source_clear(cloud,target,orientation):
+                    continue
+                return target,orientation,risk
         return None
 
     def source_clear(self,cloud,grip,rotation):
@@ -299,21 +293,14 @@ class BoxPinch:
         # Retain unidentified low or high returns outside the observed contour.
         local = (pts-grip)@rotation
         high = np.array([0.,0.,.22])@rotation
-        spec = self.capability
-        slope = spec.palm_taper_slope
-        # Outward-rounded supports of the public hand.stl along diagonal
-        # directions bound the two rounded ends as well as the broad face.
-        corner = np.array([[x,y,1.] for x in (-1.,1.,-2.,2.) for y in (-1.,1.)])
-        axes = np.vstack((np.eye(3),[1,0,slope],[-1,0,slope],corner))
-        a,b = spec.palm_taper_bounds
-        low,high_palm = np.array(spec.palm_local_lo),np.array(spec.palm_local_hi)
-        corner_lo = np.where(corner>0,corner*low,corner*high_palm).sum(axis=1)
-        lower = np.r_[low,a,a,corner_lo]
-        upper = np.r_[high_palm,b,b,np.repeat([.076,.092],4)]
-        origin = (upper+lower)/2
-        if _segment_hits(local@axes.T,origin,origin+high@axes.T,
-                         (upper-lower)/2+.002*np.linalg.norm(axes,axis=1)):
-            return False
+        # The actual calibrated palm narrows towards its rounded ends.
+        # Sweep the convex collision mesh with the full 2 mm clearance.
+        hull = np.vstack((HAND, HAND + high))
+        near = local[np.all((local >= hull.min(axis=0)-.002) & (local <= hull.max(axis=0)+.002), axis=1)]
+        if len(near):
+            planes = ConvexHull(hull).equations
+            if np.any(np.all(near @ planes[:, :3].T + planes[:, 3] <= .002, axis=1)):
+                return False
         for sign in (-1,1):
             for mesh in (_FINGER,_PAD):
                 opened = (mesh+[0.,.041,0.])*[sign,sign,1.]
@@ -335,7 +322,12 @@ class BoxPinch:
             raise Unresolved("box outside alignment range")
         lateral = 3.2*error[:2]
         lateral *= min(1.,.0012/max(1.e-12,np.linalg.norm(lateral)))
-        command = np.r_[lateral,1.1*error[2],1.2*turn]
+        # Counter upward pad reaction as the fingers engage. Keep the
+        # commanded correction bounded and check the full tip path below.
+        vertical = 1.1*error[2]
+        if getattr(bot, "width", 1.) < .7 and -.00030 <= error[2] < -.00008:
+            vertical = max(-.00045, 2.0*error[2])
+        command = np.r_[lateral,vertical,1.2*turn]
         _,_,jac = kinematics(bot.q)
         dq = jac.T @ np.linalg.solve(jac@jac.T+1.e-6*np.eye(6),command)
         target = bot.q+dq
@@ -350,9 +342,16 @@ class BoxPinch:
         return target
 
     def close(self,bot,p,r):
-        if bot.limit-bot.steps<20 or not self.check(p,r,p,r)["allowed"]:
+        nominal = self.check(p,r,p,r)
+        if bot.limit-bot.steps<20 or not nominal["allowed"]:
             raise Unresolved("insufficient budget or invalid box pinch")
         previous = bot.after_control
+        # At the shallow limit a small settling error can leave less than
+        # half the pad on the box. Bias the fine servo within its 0.30 mm
+        # tolerance, keeping all safety checks relative to the planned pose.
+        fine = p
+        if min(nominal["coverage"]) < .51 and p[2]+_jaw_floor(r,tolerance=.012)-self.ceiling > .0008:
+            fine = p - [0., 0., .00015]
 
         def monitor():
             if previous is not None:
@@ -370,7 +369,8 @@ class BoxPinch:
             for _ in range(12):
                 if bot.limit-bot.steps<=18:
                     raise Unresolved("insufficient box alignment budget")
-                bot.step(self.correct(bot,p,r),1.)
+                target = fine if np.linalg.norm(bot.p - p) < .0006 else p
+                bot.step(self.correct(bot,target,r),1.)
                 result = self.check(bot.p,bot.R,p,r)
                 bot.event("box_alignment",**result)
                 stable = stable+1 if result["allowed"] else 0
@@ -379,7 +379,7 @@ class BoxPinch:
             if stable<2 or not .90<=bot.width<=1.:
                 raise Unresolved("box closure refused")
             for _ in range(18):
-                bot.step(self.correct(bot,p,r),0.)
+                bot.step(self.correct(bot,fine,r),0.)
                 result = self.check(bot.p,bot.R,p,r)
                 bot.event("box_closure",**result)
                 if not result["allowed"]:
@@ -390,40 +390,6 @@ class BoxPinch:
             return bot.width
         finally:
             bot.after_control = previous
-
-
-def plate_finger_sweep(cloud, high, low, rotation, width, center, radius, capability, *, clearance=0.):
-    """Separate plate rim returns from foreign points on descent, opening and ascent.
-
-    A visible surface intersection is not a measurement of contact force.
-    Sweep the calibrated finger and pad separately, retaining receiver counts.
-    """
-    points = np.asarray(cloud, float)
-    if (capability.envelope_source != "panda_calibrated" or not 0 < width <= capability.gripper_span_m
-            or not np.isfinite(radius) or radius <= 0 or not np.isfinite([high, low, center]).all()
-            or not np.isfinite(rotation).all() or high[2] <= low[2]):
-        return None
-    points = points[np.isfinite(points).all(axis=1)]
-    if not len(points):
-        return None
-    points = points[np.linalg.norm(points - low, axis=1) < .10 + np.linalg.norm(high - low)]
-    local = (points - low) @ rotation
-    travel = (high - low) @ rotation
-    touched = np.zeros(len(points), dtype=bool)
-    for sign in (-1, 1):
-        for part in (_FINGER, _PAD):
-            closed = (part + [0., width / 2, 0.]) * [sign, sign, 1.]
-            opened = (part + [0., capability.gripper_span_m / 2, 0.]) * [sign, sign, 1.]
-            for start, end in ((closed + travel, closed), (closed, opened), (opened, opened + travel)):
-                hull = np.vstack([start, end])
-                pad = clearance + 1e-7
-                mask = np.all((local >= hull.min(axis=0) - pad) & (local <= hull.max(axis=0) + pad), axis=1)
-                if mask.any():
-                    planes = ConvexHull(hull).equations
-                    touched[mask] |= (local[mask] @ planes[:, :3].T + planes[:, 3] <= pad).all(axis=1)
-    delta = points[touched] - center
-    rim = (np.linalg.norm(delta[:, :2], axis=1) <= radius + .004) & (abs(delta[:, 2]) <= .012)
-    return {"plate_region": int(rim.sum()), "obstacles": int((~rim).sum())}
 
 
 def plate_release_rise(cloud, high, low, rotation, width, center, radius, capability,
@@ -705,6 +671,27 @@ def drawer_sweep(rim, roof, handle, facing):
     return float(gap - 0.012)
 
 
+def drawer_plate_clearance(scene, roof, handle, facing, travel):
+    """Measure vertical room where the moving drawer front crosses a plate rim."""
+    lateral = abs(scene.x - roof[0]) < .115
+    behind = facing * (handle[1] - scene.y)
+    front = lateral & (behind > .015) & (behind < .035) & (scene.z < handle[2])
+    face = scene.xyz[front & (scene.h > .006)]
+    if len(face) < 50:
+        return None
+    low = np.quantile(face[:, 2], .02)
+    start = np.median(face[:, 1])
+    along = facing * (scene.y - start)
+    sweep = lateral & (along >= 0.) & (along <= travel)
+    gaps = []
+    for plate in scene.plate_rims():
+        radius = np.hypot(scene.x - plate.xy[0], scene.y - plate.xy[1])
+        edge = sweep & (abs(radius - plate.radius) < .009) & (abs(scene.z - plate.z) < .010)
+        if np.count_nonzero(edge) >= 20:
+            gaps.append(float(low - np.quantile(scene.z[edge], .98)))
+    return min(gaps, default=None)
+
+
 def can_radius(part):
     return float(min(part.span) / 2)
 
@@ -968,6 +955,39 @@ def general_footprints(basket, parts, occupied, *, balance_walls=False):
             yield (loc,), m
 
 
+def revised_bin_entries(basket, part, planned, pending, occupied, fit):
+    """Small lateral alternatives after the nominal loaded descent is obstructed."""
+    extent = package_footprint_half_extents(part)
+    if not np.isfinite(fit.error_m) or fit.error_m < 0:
+        return
+    if part.kind == "carton" and not pending and occupied and fit.offset is not None:
+        # In an occupied basket, bias the carried centre toward the middle
+        # only as far as the gap to the first measured article permits.
+        axis = int(np.argmax(abs(planned)))
+        for mm in (1, 2, 3, 4):
+            delta = fit.correction().copy()
+            delta[axis] -= np.sign(planned[axis]) * .001 * mm
+            xy = planned + delta[:2] + fit.offset[:2]
+            wall = float(np.min(basket.span / 2 - .018 - extent - abs(xy)))
+            gap = min(float(np.max(abs(xy - other) - extent - width)) for other, width in occupied)
+            if conservative_clearance(min(wall, gap), trans_err_m=max(.003, fit.error_m))[0] <= 0:
+                continue
+            for rise in (0., .008, .016, .024, .032, .040):
+                yield delta + [0., 0., rise]
+        return
+    if part.kind != "bottle" or occupied or fit.offset is not None or len(pending) != 1:
+        return
+    offsets = sorted((i*i+j*j, i, j) for i in range(-4, 5) for j in range(-4, 5) if 0 < i*i+j*j <= 16)
+    for _, i, j in offsets:
+        delta = .004 * np.array([i, j, 0.])
+        xy = planned + delta[:2]
+        if np.any(abs(xy) + extent + fit.error_m > basket.span / 2 - .014):
+            continue
+        available = general_footprints(basket, pending, [(xy, extent)], balance_walls=True)
+        if any(conservative_clearance(margin)[0] > 0 for _, margin in available):
+            yield delta
+
+
 def constrained_package_grasp(part, cloud, *, avoid_sides=(), approach=None, prefer_end=False):
     """Score package grasps while respecting model/recovery side or approach directives.
 
@@ -1083,6 +1103,7 @@ def pack_general(
     ranking_mode: str | None = None,
     observation_pose=None,
     box_pinches=None,
+    thin_profiles=None,
 ):
     """Generalized multi-shape packing routed through the shared carried_planner pipeline.
 
@@ -1106,7 +1127,12 @@ def pack_general(
             approach=approach_map.get(p.name),
         )
         if p.name in pinches:
-            g = pinches[p.name].adjust(g,cloud)
+            if thin_profiles is None:
+                g = pinches[p.name].adjust(g, cloud)
+            else:
+                from .thin_live import adjust
+
+                g = adjust(bot, pinches[p.name], g, cloud, thin_profiles)
         if g is None:
             return None
         grasps[p.name] = g
@@ -1283,6 +1309,58 @@ def lid_offset(frame, basket, expected, radius):
         return None
     centre = (lo + hi) / 2
     return centre if np.linalg.norm(centre - expected) <= 0.023 else None
+
+
+def separated_tall_tops(frames, shapes):
+    """Disambiguate a round bottle cap and a folded carton above one basket rim."""
+    if (len(shapes) != 2 or {s[2] for s in shapes.values()} != {"bottle", "carton"}
+            or len(frames) != 2 or any(b is None for _, b in frames)):
+        return {}
+    centers = [getattr(f, "camera_origin", None) for f, _ in frames]
+    if (any(np.shape(c) != (3,) or not np.isfinite(c).all() for c in centers)
+            or np.linalg.norm(centers[0]-centers[1]) <= .1):
+        return {}
+    previous = {}
+    for frame, basket in frames:
+        if np.shape(getattr(frame, "depth", None)) != frame.xyz.shape[:2]:
+            return {}
+        pts = frame.xyz - basket.top
+        inside = np.all(abs(pts[:, :, :2]) < basket.span / 2 - .015, axis=2)
+        mask = (inside & (pts[:, :, 2] > -.008) & (pts[:, :, 2] < .135)
+                & np.isfinite(frame.depth) & (frame.depth > 0))
+        count, labels = cv2.connectedComponents(mask.astype(np.uint8))
+        fits = {}
+        for i in range(1, count):
+            surface = pts[labels == i]
+            if len(surface) < 60:
+                continue
+            low, high = np.quantile(surface, [.01, .99], axis=0)
+            dx, dy, dz = high - low
+            if high[2] < .006 or dz < .006:
+                return {}
+            if min(dx, dy) > .022 and max(dx, dy) < .043 and abs(dx - dy) < .006:
+                kind = "bottle"
+            elif .044 < max(dx, dy) < .083 and .010 < min(dx, dy) < .8 * max(dx, dy):
+                kind = "carton"
+            else:
+                return {}
+            if kind in fits:
+                return {}
+            fits[kind] = (low[:2] + high[:2]) / 2
+        if len(fits) != 2:
+            return {}
+        witnesses, current = [], {}
+        for name, (expected, extent, kind) in shapes.items():
+            point = fits[kind]
+            world = point + basket.top[:2]
+            if (np.linalg.norm(point - expected) > .020
+                    or (name in previous and np.linalg.norm(world - previous[name]) > .010)
+                    or not separate_observations(world, extent, witnesses)):
+                return {}
+            witnesses.append((world, extent))
+            current[name] = world
+        previous = current
+    return {name: point - basket.top[:2] for name, point in previous.items()}
 
 
 def bin_presence_offset(frame, basket, expected, half_extents, kind):

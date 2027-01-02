@@ -63,7 +63,8 @@ def test_refresh_before_reservation_without_extending_observation(monkeypatch):
 
 @pytest.mark.parametrize(
     "age,remaining,reason",
-    [(901, 78, "stale"), (-70, 78, "future"), (0, 1, "weekly_pause"), (0, True, "invalid")],
+    [(901, 78, "stale"), (-70, 78, "future"), (0, 1, "weekly_pause"), (0, 95.01, "weekly_reset_stop"),
+     (0, True, "invalid")],
 )
 def test_local_refusal_before_attempt(monkeypatch, tmp_path, age, remaining, reason):
     monkeypatch.setattr(quota, "_read_status", lambda: window(age, remaining))

@@ -61,18 +61,37 @@ def let_go(bot, retreat, R):
     bot.hold(7)
 
 
-def transfer(bot, start, end, R, height, *, final=None, approach=0.086):
+def transfer(bot, start, end, R, height, *, final=None, approach=0.086, pot_support=None, prior=None,
+             via=None, rim_seat=None):
     """Upright lift, free carry and guided entry. Height clears the payload."""
     final = R if final is None else final
     bot.event("transfer", pick=start, release=end, travel=height)
     pinch(bot, start, R, approach=approach)
+    pinch_width = bot.width
     goto(bot, above(start, height), R, 0.005)
     if bot.width < 0.035:
         raise Unresolved("lost lift")
+    if via is not None:
+        goto(bot, via, R, 0.006)
+        if bot.width < 0.035:
+            raise Unresolved("lost carry")
     goto(bot, above(end, height), final, 0.006)
     if bot.width < 0.035:
         raise Unresolved("lost carry")
+    if pot_support is not None:
+        from .kettle_release import seat_and_release
+
+        seat_and_release(bot, end, height, final, pot_support, prior)
+        return
     goto(bot, end + [0, 0, 0.036], final, 0.006)
+    if rim_seat is not None:
+        # A rim that rolls in the fingers can leave the base high. Remove only
+        # the hover allowance after significant closure (1 mm on an 80 mm jaw).
+        contraction = pinch_width - bot.width
+        lower = contraction >= max(0.0125, 0.10 * pinch_width)
+        if lower:
+            end = rim_seat
+        bot.event("rim_landing", pinch=pinch_width, carried=bot.width, lowered=lower, target=end)
     goto(bot, end, final, 0.0028, contact=0.013)
     let_go(bot, above(end, height), final)
 

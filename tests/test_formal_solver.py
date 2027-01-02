@@ -158,6 +158,64 @@ def test_short_end_between_jaws_requires_two_separated_views_and_consistent_offs
     assert fit() is None
 
 
+def test_wrist_lid_must_corroborate_the_free_edge_and_fill_the_surface():
+    from cap_harness.vericap.programs.transfer_evidence import LoadFit, confirm_opposite_lid
+
+    hand = np.array([.6, .1, .22])
+    expected = hand + [-.025, 0., .006]
+    part = Package("box", "box", expected, np.array([.074, .038]))
+    x, y = np.mgrid[-.037:.009:72j, -.019:.019:32j]
+    xyz = expected + np.stack((x, y, x * .015), axis=-1)
+    main = np.array([1.10, 0., .6])
+    wrist = Frame(np.zeros_like(xyz), xyz, np.ones_like(x), hand + [0., 0., .1])
+    end = LoadFit(np.zeros(3), .003, "agentview", 310)
+
+    def fit(frame):
+        return confirm_opposite_lid(frame, part, expected, hand, down(np.pi/2), end, main)
+
+    assert np.array_equal(fit(wrist).correction(), np.zeros(3))
+    for bad in (replace(wrist, depth=np.where(abs(y) > .010, 1., 0.)),
+                replace(wrist, camera_origin=main), replace(wrist, depth=None),
+                replace(wrist, xyz=xyz + [.006, 0., 0.]), replace(wrist, xyz=xyz - [0., 0., .005])):
+        assert fit(bad) is None
+
+
+def test_open_drawer_approach_rejects_neighbor_under_finger_shoulder():
+    from cap_harness.vericap.libero40.bowls import _rail_clear
+
+    touch = np.zeros(3)
+    pre = np.array([0., 0., -.080])
+    adjacent = np.array([[.0, .060, -.033]])
+    assert not _rail_clear(adjacent, touch, pre, np.eye(3))
+    assert _rail_clear(adjacent + [.04, 0., 0.], touch, pre, np.eye(3))
+
+
+def test_alternate_bin_entry_keeps_the_other_package_and_wall_clear():
+    from cap_harness.vericap.programs.geometry import revised_bin_entries
+    from cap_harness.vericap.programs.transfer_evidence import LoadFit
+
+    basket = Package("basket", "bin", np.array([.5, .2, .14]), np.array([.16, .168]))
+    box = Package("juice", "carton", np.array([.6, .1, .14]), np.array([.055, .06]))
+    bottle = Package("dressing", "bottle", np.array([.5, .1, .14]), np.array([.03, .03]))
+    pending = [box]
+    fit = LoadFit(None, .012, "main", 90)
+    planned = np.array([0., -.037])
+    candidates = list(revised_bin_entries(basket, bottle, planned, pending, [], fit))
+    assert candidates
+    for shift in candidates:
+        assert np.linalg.norm(shift) <= .016
+        assert np.all(abs(planned + shift[:2]) + .022 + fit.error_m <= basket.span / 2 - .014)
+    current = np.array([0., .027])
+    fit = LoadFit(np.zeros(3), .004, "main", 90)
+    occupied = [(np.array([.009, -.035]), np.full(2, .022))]
+    # Moving inward with no free space left is not a solution.
+    assert not list(revised_bin_entries(basket, box, current, [], occupied, fit))
+    occupied[0][0][1] -= .002
+    shifts = list(revised_bin_entries(basket, box, current, [], occupied, fit))
+    assert shifts and all(shift[1] < 0 for shift in shifts)
+    assert all(np.max(abs(current + shift[:2] - occupied[0][0])) > .054 + .007 for shift in shifts)
+
+
 @pytest.mark.parametrize(("size", "height", "expected"), [((.078, .042), .021, True),
                                                            ((.020, .020), .021, False),
                                                            ((.078, .042), .075, False),

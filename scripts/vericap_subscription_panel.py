@@ -17,11 +17,12 @@ import sys
 import time
 
 from vericap_astra_subscription import ACTOR, CHANNEL, TIMEOUT, SubscriptionAuthor, ledger_state
-from vericap_author_quota import subscription_check
+from vericap_author_quota import QuotaUnavailable, subscription_check
 from vericap_panel_gate import (
     check_reviews,
     decide,
     diagnostic_decision,
+    initial_stop,
     qualification_decision,
     validate_allocation,
     validate_qualification,
@@ -30,6 +31,7 @@ from vericap_program_pilot import BASE, CASES, development_lane, read, worker
 import vericap_r12_host as legacy
 from vericap_stage5_preflight import check_group, verify_reset
 from vericap_subscription_probe import manifest as probe_manifest
+import vericap_validation_geometry as geometry
 
 from cap_harness.vericap.programs.author_ledger import (
     _strict_json_line,
@@ -51,6 +53,7 @@ AXES = ("Position", "Object", "Semantic", "Task", "Environment")
 STAGES = {"5-integration": (1, 1), "5-validation": (50, 10), "5-recovery": (4, 8), "5-initial": (100, 20), "5C-development-only": (MODEL_SLOTS, RULE_SLOTS), "6-qualification": (QUALIFICATION_TOTAL, 0)}
 RECOVERY = (("short", "double"), ("occluded", "mugs_plates"),
             ("entrance", "double"), ("release", "soup_cheese"))
+D2_SCOPE = "d2-occluded-v1"
 ROOT = Path.cwd()
 digest = legacy._sha256_file
 
@@ -71,19 +74,90 @@ def save_new(path, value):
 def manifest():
     scripts = ("subscription_panel", "panel_gate", "subscription_expansion", "expansion", "formal_variants",
                "platform_exposure", "intervention_history", "robocasa_probe", "robocasa_sandbox",
-               "formal_platform_policy", "formal_marker")
+               "formal_platform_policy", "formal_marker", "validation_geometry")
     paths = [Path(__file__).with_name(f"vericap_{name}.py") for name in scripts]
     paths.append(legacy.REPO / "src/cap_harness/vericap/programs/expansion.py")
+    paths.append(legacy.REPO / "src/cap_harness/libero/workspace_center.py")
+    paths.append(legacy.REPO / "src/cap_harness/libero/fixture_sample.py")
     paths.extend(sorted((legacy.REPO / "src/cap_harness/external").glob("*.py")))
     return {**probe_manifest(), **{str(p.relative_to(legacy.REPO)): digest(p) for p in paths}}
+
+
+def reserve_window():
+    """Apply the weekly stop only before new slots, including rule and platform partners."""
+    reading = subscription_check(phase="reserve")
+    weekly = reading["by_minutes"].get("10080")
+    if weekly is None:
+        raise QuotaUnavailable("missing_weekly_window")
+    if weekly["remaining_percent"] <= 1:
+        raise QuotaUnavailable("weekly_stop")
+    if weekly["remaining_percent"] > 95:
+        raise QuotaUnavailable("weekly_reset_stop")
+    return reading
+
+
+def preflight_openings(folder, plan):
+    """Check every current model opening against quarantine before reserving any slots."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from PIL import Image
+    from vericap_astra_subscription import (
+        AuthorAttemptError,
+        check_retired,
+        frame_png_bytes,
+        sha256_bytes,
+        subscription_packet,
+    )
+
+    from cap_harness.vericap.programs.relations import public_request
+    from cap_harness.vericap.programs.semantics import PROMPT_V5
+
+    receipts = []
+    for row in plan["rows"]:
+        if row["arm"] != "model":
+            continue
+        path = folder / "check" / row["reset_check"] / f"{row['slot']:04d}" / "initial.png"
+        with Image.open(path) as image:
+            png = frame_png_bytes(np.asarray(image))
+        bot = SimpleNamespace(steps=0, limit=row.get("prereg_budget_limit") or row["episode"]["max_steps"])
+        request = public_request(row["instruction"], bot, 0, {}, "", PROMPT_V5)
+        packet = subscription_packet(request, png)
+        rec = dict(case=row["case"], request_sha256=sha256_bytes(packet), view_sha256=sha256_bytes(png))
+        try:
+            check_retired(rec["request_sha256"], rec["view_sha256"])
+        except AuthorAttemptError:
+            rec["rejected"] = True
+        receipts.append(rec)
+    return receipts
+
+
+def d2_item(seed):
+    """Single future draw. Historical exposure and reservations are checked again at preflight."""
+    if type(seed) is not int or not 0 < seed < 2**32 or seed in range(87153001, 87153005):
+        raise ValueError("requires a fresh D2 seed")
+    fault, template = RECOVERY[1]
+    suite, task, index = CASES[template]
+    return dict(key="D2", template=template, suite=suite, task_id=task, index=index, seed=seed,
+                axes=[], group="Original", rule_control=None, model="v5-astra", fault=fault, block=0)
 
 
 def validate_design(lock):
     """Check strata and pairings before opening any simulator or author connection."""
     stage = lock["stage"]
+    if "complete_registered" in lock and (stage != "5-initial" or lock["complete_registered"] != 130):
+        raise ValueError("unsupported full-panel registration")
+    if "network_retry" in lock and (stage != "5-initial" or lock["network_retry"] != "same-slot-v1"):
+        raise ValueError("unregistered network recovery")
     if stage not in STAGES or lock["channel"] != CHANNEL or lock["actor"] != ACTOR or lock["planner"] != "v5-astra":
         raise ValueError("unqualified development author or stage")
     models, rules = STAGES[stage]
+    if "recovery_scope" in lock:
+        if (stage != "5-recovery" or lock["recovery_scope"] != D2_SCOPE or lock["render"] != "egl"
+                or {"prior_preflight", "generator", "geometry_retries", "workspace_sampling",
+                    "geometry_policy"} & lock.keys()):
+            raise ValueError("unsupported D2 recovery scope")
+        models, rules = 1, 2
     budget = dict(model_attempts_max=(2 if stage == "5-recovery" else 3) * models,
                   timeout_s=TIMEOUT, current_image_per_request=1,
                   model_slots=models, rule_slots=rules, max_steps=2200)
@@ -92,6 +166,7 @@ def validate_design(lock):
     rows = lock["rows"]
     if len(rows) != models or len({r["seed"] for r in rows}) != models:
         raise ValueError("wrong count or duplicate seed")
+    geometry.chains(lock)
     names = set()
     for item in rows:
         axes = item["axes"]
@@ -107,6 +182,12 @@ def validate_design(lock):
         if item["rule_control"]:
             names.add(item["key"] + "_rule")
     if stage == "5-recovery":
+        if lock.get("recovery_scope") == D2_SCOPE:
+            item = rows[0]
+            if (item != d2_item(item["seed"]) or any(type(item[k]) is not int for k in ("block", "task_id", "index"))
+                    or any(type(v) is not int for v in lock["budget"].values())):
+                raise ValueError("changed D2 recovery comparison")
+            return
         if (len(names) != 4 or any(r["axes"] or r["rule_control"] for r in rows)
                 or tuple((r.get("fault"), r["template"]) for r in rows) != RECOVERY):
             raise ValueError("changed recovery comparison")
@@ -157,6 +238,27 @@ def recovery_rows(rows, items):
                                  planner=planner, d_group=row["case"], d_arm=arm,
                                  arm="model" if arm == "model" else "rule", fault=item["fault"]))
     return expanded
+
+
+def check_d2_plan(lock, plan):
+    """Require exactly one admitted input and its three unmodified, ordered arms."""
+    if (lock["stage"] != "5-recovery" or lock.get("recovery_scope") != D2_SCOPE
+            or plan.get("stage") != "5-recovery" or plan.get("recovery_scope") != D2_SCOPE
+            or plan["model_limit"] != 2 or plan["max_model_attempts"] != 2
+            or plan["planner"] != "v5-astra" or len(plan["rows"]) != 3):
+        raise ValueError("invalid D2 plan or author budget")
+    item, = lock["rows"]
+    local = plan["rows"][0]
+    episode = legacy.Episode(item["task_id"], item["seed"], suite=item["suite"], max_steps=2200)
+    if (not local.get("expected_initial") or local.get("reset_check") != "D2_local"
+            or not local.get("instruction") or local.get("variant_v5")
+            or local["episode"] != episode.identity() or local["template"] != item["template"]
+            or local["slot"] != 0 or local["condition"] != "Original" or local["axes"]
+            or local["index"] != item["index"] or local["block"] != 0):
+        raise ValueError("changed D2 input")
+    original = dict(local, case=item["key"])
+    if plan["rows"] != recovery_rows([original], [item]):
+        raise ValueError("changed D2 arm or shared input")
 
 
 def disposition(info, *, verified, pending=False):
@@ -274,12 +376,12 @@ class Panel:
         if not idx["coverage"]["complete"] or idx["skipped_dirs"] or not idx["records"]:
             raise ValueError("incomplete exposure inventory")
         excluded = set(legacy_index["excluded_seeds"]) | {r.get("seed") for r in idx["records"]}
-        if any(i["seed"] in excluded for i in self.lock["rows"]):
+        seeds = geometry.chains(self.lock) or [i["seed"] for i in self.lock["rows"]]
+        if any(seed in excluded for seed in seeds):
             raise ValueError("old seed")
         if "prior_preflight" in self.lock:
             return self.rebind_preflight()
-        if any(r["lo"] <= item["seed"] <= r["hi"] for r in idx.get("reserved_ranges", ())
-               for item in self.lock["rows"]):
+        if any(r["lo"] <= seed <= r["hi"] for r in idx.get("reserved_ranges", ()) for seed in seeds):
             raise ValueError("seed falls in another registered allocation")
         platform_check = None
         if self.lock["stage"] == "5-initial":
@@ -296,6 +398,8 @@ class Panel:
             if platform_check is not None:
                 save_new(self.panel / "platform-dedup.json", platform_check)
             plan = legacy.compile_rows(self.panel, self.lock, tag=self.panel.name)
+            if "network_retry" in self.lock:
+                plan["network_retry"] = self.lock["network_retry"]
             plan.update(registration_sha256=self.registration, cli_version=self.lock["cli_version"])
             if plan["stage"] in ("5-validation", "5-initial", "5C-development-only", "6-qualification"):
                 from vericap_intervention_history import compare, verify_repetitions
@@ -309,11 +413,16 @@ class Panel:
                 save_new(self.panel/"interventions.json", cross)
             if plan["stage"] == "5-recovery":
                 plan.update(model_limit=2, rows=recovery_rows(plan["rows"], self.lock["rows"]))
+                if self.lock.get("recovery_scope") == D2_SCOPE:
+                    plan.update(recovery_scope=D2_SCOPE, jobs=1)
             if plan["stage"] == "5-initial":
                 plan["platform_audit"] = self.lock["platform_audit"]
                 lookup = {r["case"]: r for r in plan["rows"]}
                 plan["rows"] = [lookup[x["key"]] for x in self.lock["execution_order"] if x["kind"] == "libero"]
             checks = check_group(self.panel, plan, lane=lane)
+            extra = 0
+            if "geometry_retries" in self.lock:
+                extra = geometry.resolve(self.panel, self.lock, plan, checks, lane=lane, reserve=save_new)
             if any("Position" in r["axes"] for r in plan["rows"]) and all(c["valid"] for c in checks):
                 by_case = {r["key"]: r for r in self.lock["rows"]}
                 ordered = [by_case[r["case"]] for r in plan["rows"] if r["arm"] == "model"]
@@ -321,6 +430,8 @@ class Panel:
         if (not all(c.get("valid") is True for c in checks)
                 or len(checks) != len(self.lock["rows"]) or self.ledger.exists()):
             raise ValueError("invalid preflight, no substitutions")
+        if self.lock.get("recovery_scope") == D2_SCOPE:
+            check_d2_plan(self.lock, plan)
         registry = legacy.ProceduralRegistry()
         for i, row in enumerate(plan["rows"]):
             verify_reset(self.panel, plan, row)
@@ -331,14 +442,19 @@ class Panel:
         save_new(self.panel / "dedup.json", dedup)
         if dedup["collisions"]:
             raise ValueError("layout collision")
+        if plan["stage"] != "5-recovery":
+            openings = preflight_openings(self.panel, plan)
+            save_new(self.panel / "openings.json", openings)
+            if len(openings) != len(checks) or any(r.get("rejected") for r in openings):
+                raise ValueError("incomplete or quarantined model openings, no substitutions")
         save_new(self.panel / "plan.json", plan)
         self.guard()
         if legacy.verify_external_authorization(**self.auth, run=False, consume_nonce=False) != self.grant:
             raise ValueError("preflight authorization changed")
         admission = dict(registration=self.registration, snapshot=self.lock["snapshot"],
-                         files=self.inventory(), controls=0, submissions=0, resets=len(checks))
+                         files=self.inventory(), controls=0, submissions=0, resets=len(checks)+extra)
         save_new(self.panel / "admitted.json", admission)
-        return {"resets": len(checks), "admission_sha256": digest(self.panel / "admitted.json")}
+        return {"resets": len(checks)+extra, "admission_sha256": digest(self.panel / "admitted.json")}
 
     def rebind_preflight(self):
         """Only for a proven pre-worker reservation on the identical integration input."""
@@ -384,6 +500,10 @@ class Panel:
         for row in plan["rows"]:
             verify_reset(self.panel, plan, row)
             legacy.check_transform(self.panel, row, legacy.ProceduralRegistry())
+        openings = preflight_openings(self.panel, plan)
+        save_new(self.panel / "openings.json", openings)
+        if len(openings) != 1 or openings[0].get("rejected"):
+            raise ValueError("incomplete or quarantined handoff")
         self.guard()
         if legacy.verify_external_authorization(**self.auth, run=False, consume_nonce=False) != self.grant:
             raise ValueError("authorization changed during handoff")
@@ -395,20 +515,33 @@ class Panel:
     def inventory(self):
         files = [self.panel / name for name in ("plan.json", "preflight.json", "design.json",
                                                  "dev-declarations.json", "dedup.json")]
+        if self.lock["stage"] != "5-recovery":
+            files.append(self.panel / "openings.json")
         if self.lock["stage"] == "5-initial":
             files.append(self.panel / "platform-dedup.json")
         if self.lock["stage"] in ("5-validation", "5-initial", "5C-development-only", "6-qualification"):
             files.append(self.panel / "interventions.json")
         if (self.panel / "positions.json").is_file():
             files.append(self.panel / "positions.json")
-        files += [p for name in ("check", "scenes", "position-controls") for p in (self.panel / name).rglob("*") if p.is_file()]
+        files += [p for name in ("check", "scenes", "position-controls", "geometry")
+                  for p in (self.panel / name).rglob("*") if p.is_file()]
         return {str(p.relative_to(self.panel)): digest(p) for p in files}
 
     def load_plan(self):
         self.guard()
         admission = _strict_json_line((self.panel / "admitted.json").read_bytes())
         plan = _strict_json_line((self.panel / "plan.json").read_bytes())
+        if self.lock.get("recovery_scope") == D2_SCOPE:
+            check_d2_plan(self.lock, plan)
+        if "geometry_retries" in self.lock:
+            journal = _strict_json_line((self.panel / "geometry/journal.json").read_bytes())["rows"]
+            legacy.verify_seed_derivation(self.lock, plan, journal)
+            if admission["resets"] != len(self.lock["rows"]) + len(journal):
+                raise ValueError("incorrect geometry attempt count")
         if (admission["files"] != self.inventory() or admission["registration"] != self.registration
+                or plan.get("workspace_sampling") != self.lock.get("workspace_sampling")
+                or plan.get("network_retry") != self.lock.get("network_retry")
+                or plan.get("geometry_policy") != self.lock.get("geometry_policy")
                 or plan["registration_sha256"] != self.registration or plan["ledger"] != str(self.ledger)
                 or plan["channel"] != CHANNEL or plan["author_settings"] != ACTOR
                 or plan.get("platform_audit") != self.lock.get("platform_audit")
@@ -418,6 +551,9 @@ class Panel:
         return plan
 
     def before_request(self, phase):
+        # The author also calls this with "reserve" inside an active episode.
+        if phase == "new_slot":
+            reserve_window()
         self.guard()
         if (not self.grant or legacy.verify_external_authorization(
                 **self.auth, run=True, consume_nonce=False) != self.grant):
@@ -472,7 +608,10 @@ class Panel:
         lookup = {r["case"]: (i, r) for i, r in enumerate(plan["rows"])}
         order = self.lock["execution_order"] if initial else [
             dict(kind="libero", key=r["case"]) for r in plan["rows"]]
+        stop = None
         for entry in order:
+            if initial and self.lock.get("complete_registered") != 130 and (stop := initial_stop(done)):
+                break
             if entry["kind"] == "platform":
                 existing = self.platform_case(entry["key"], done, offline=offline, lane=lane)
                 if existing is None:
@@ -503,7 +642,7 @@ class Panel:
             return dict(report, registration_sha256=self.registration, snapshot=self.lock["snapshot"])
         if initial:
             pairs = legacy._pairs(self.panel, [r for r in done if r["kind"] == "libero"])
-            return dict(decide(self.lock, done, pairs), pairs=pairs, snapshot=self.lock["snapshot"],
+            return dict(decide(self.lock, done, pairs), pairs=pairs, early_stop=stop, snapshot=self.lock["snapshot"],
                         registration_sha256=self.registration)
         return dict(registered=len(plan["rows"]), completed=len(done), attempts=len(history),
                     strict=sum(r["strict"] for r in done), alerts=[r["alerts"] for r in done if r["alerts"]],
@@ -524,13 +663,15 @@ class Panel:
                 self.reconcile(done)
             if self.grant is None:
                 self.authorize(run=True)
-            self.before_request("reserve")
+            # 5C checks availability before the outer journal claims a slot.
+            if plan["stage"] != "5C-development-only":
+                self.before_request("new_slot")
             backend = None
             if row["arm"] == "model":
-                subscription_check(phase="reserve")
                 backend = SubscriptionAuthor(ledger=self.ledger, registration=self.registration,
                                              opportunity=str(slot.relative_to(self.panel)),
                                              max_requests=self.lock["budget"]["model_attempts_max"],
+                                             network_retry=self.lock.get("network_retry") == "same-slot-v1",
                                              recovery_only=plan["stage"] == "5-recovery",
                                              cli_version=self.lock["cli_version"], authorize=self.before_request)
             save_new(reserved, dict(case=case, ordinal=i, registration=self.registration,
@@ -582,7 +723,7 @@ class Panel:
         if not prior:
             if self.grant is None:
                 self.authorize(run=True)
-            self.before_request("reserve")
+            self.before_request("new_slot")
         needs_lane = lane is None and not (case_path / "replay.json").is_file()
         with (development_lane() if needs_lane else nullcontext(lane)) as fd:
             receipt = legacy._run_platform_case(self.panel, self.lock, case, expected_snap=snapshot,
@@ -592,7 +733,8 @@ class Panel:
 
     def reconcile(self, done):
         history, pending = ledger_state(self.ledger)
-        if pending or [v[-1]["attempt_id"] for v in history.values()] != [a for r in done if r["kind"] == "libero" for a in r["attempts"]]:
+        charged = [e["attempt_id"] for v in history.values() for e in v[2::3]]
+        if pending or charged != [a for r in done if r["kind"] == "libero" for a in r["attempts"]]:
             raise ValueError("unresolved, orphaned or unmatched delivery")
         return history
 

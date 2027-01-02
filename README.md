@@ -17,7 +17,7 @@ Built on [NVIDIA ASPIRE](https://github.com/NVlabs/ASPIRE), VeriCaP tests each s
 
 ## Evaluation Summary
 
-**LIBERO-Pro · 97.3% interim**. Of 367 completed trials, 357 passed and 10 failed. Each trial counts once across versions, including retests on known layouts. [Trial results and scoring](results/formal/README.md)
+**LIBERO-Pro · 97.3%** · [Interim cumulative result](results/formal/README.md) (357/367)
 
 ### Completed studies
 

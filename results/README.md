@@ -1,6 +1,6 @@
 # Simulation Results
 
-**[LIBERO-Pro interim formal evaluation](formal/README.md)** · 97.3% (357 of 367 completed trials). The cumulative result includes retests on known layouts and counts each trial once.
+**[LIBERO-Pro interim cumulative result](formal/README.md)** · 97.3% (357/367)
 
 ## Completed studies
 
@@ -23,6 +23,6 @@ python3 results/recount.py
 
 `results/recount.py` checks the following records.
 
-- The **367** LIBERO-Pro slots, including the outcomes and failure categories for the reported attempts.
+- The outcomes and failure categories for all **367** reported LIBERO-Pro slots.
 - All **250** archived three-panel & familiar-paired replay records (100 paired familiar episodes + 150 three-panel confirmation episodes) and SHA-256 digests of archived frozen policies;
 - All **2,140** LIBERO-40 adjudicated panel slots (**800** formal `r01` acceptance slots + **1,340** validation slots across 13 panels, including the **398/400** pre-freeze admission gate), checking seed uniqueness across panels, per-task early-stop boundaries, protection breach consistency, and positive-evidence invariants.

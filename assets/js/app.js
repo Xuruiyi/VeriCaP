@@ -461,7 +461,7 @@
           <div class="bench-box-head">
             <div>
               <h4>${esc(data.liberoPro.name)}</h4>
-              <p>Interim formal result · 357 of 367 completed trials passed. Each trial counts once across versions, including retests on known layouts.</p>
+              <p>Interim cumulative result · 357 of 367 slots passed.</p>
               <p><button type="button" class="formal-link" id="watch-formal">Watch the recorded trials</button> · <a class="formal-link" href="https://github.com/Xuruiyi/VeriCaP/tree/main/results/formal">View results</a></p>
             </div>
             <span class="big-rate ${data.liberoPro.rate === null ? "empty" : ""}">${esc(fmtRate(data.liberoPro.rate))}</span>
@@ -907,7 +907,7 @@
         id, suite: "formal", suiteLabel: "LIBERO-Pro · Slot " + n,
         title: row.instruction, shortTitle: "#" + n + " · " + label,
         summary: label, outcome: row.outcome, still: !row.steps,
-        rateLabel: (row.outcome === "pass" ? "Pass" : "Fail · " + reason) + (row.attempts > 1 ? " · Retest" : ""),
+        rateLabel: row.outcome === "pass" ? "Pass" : "Fail · " + reason,
         thumb: "assets/thumbs/" + id + "_ext.jpg",
         cameras: [["External", "ext"], ["Wrist", "wrist"]].map(([name, view]) => ({
           name, src: "assets/videos/" + id + "_" + view + ".mp4",

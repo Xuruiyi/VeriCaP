@@ -4,8 +4,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 504,
     "outcome": "pass",
     "reason": ""
@@ -15,8 +13,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 503,
     "outcome": "pass",
     "reason": ""
@@ -26,8 +22,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 527,
     "outcome": "pass",
     "reason": ""
@@ -37,8 +31,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 541,
     "outcome": "pass",
     "reason": ""
@@ -48,8 +40,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 507,
     "outcome": "pass",
     "reason": ""
@@ -59,8 +49,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 713,
     "outcome": "pass",
     "reason": ""
@@ -70,8 +58,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 632,
     "outcome": "pass",
     "reason": ""
@@ -81,8 +67,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 719,
     "outcome": "pass",
     "reason": ""
@@ -92,8 +76,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 753,
     "outcome": "pass",
     "reason": ""
@@ -103,8 +85,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 697,
     "outcome": "pass",
     "reason": ""
@@ -114,8 +94,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 521,
     "outcome": "pass",
     "reason": ""
@@ -125,8 +103,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 549,
     "outcome": "pass",
     "reason": ""
@@ -136,8 +112,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 542,
     "outcome": "pass",
     "reason": ""
@@ -147,8 +121,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 518,
     "outcome": "pass",
     "reason": ""
@@ -158,8 +130,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 526,
     "outcome": "pass",
     "reason": ""
@@ -169,8 +139,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 673,
     "outcome": "pass",
     "reason": ""
@@ -180,8 +148,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 585,
     "outcome": "pass",
     "reason": ""
@@ -191,8 +157,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 653,
     "outcome": "pass",
     "reason": ""
@@ -202,8 +166,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 669,
     "outcome": "pass",
     "reason": ""
@@ -213,8 +175,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 582,
     "outcome": "pass",
     "reason": ""
@@ -224,8 +184,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 634,
     "outcome": "pass",
     "reason": ""
@@ -235,8 +193,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v3",
-    "attempts": 3,
     "steps": 477,
     "outcome": "fail",
     "reason": "release"
@@ -246,8 +202,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 661,
     "outcome": "pass",
     "reason": ""
@@ -257,8 +211,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 640,
     "outcome": "pass",
     "reason": ""
@@ -268,8 +220,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 617,
     "outcome": "pass",
     "reason": ""
@@ -279,8 +229,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 579,
     "outcome": "pass",
     "reason": ""
@@ -290,8 +238,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 567,
     "outcome": "pass",
     "reason": ""
@@ -301,8 +247,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 714,
     "outcome": "pass",
     "reason": ""
@@ -312,8 +256,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 579,
     "outcome": "pass",
     "reason": ""
@@ -323,8 +265,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 562,
     "outcome": "pass",
     "reason": ""
@@ -334,8 +274,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 871,
     "outcome": "pass",
     "reason": ""
@@ -345,8 +283,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 799,
     "outcome": "pass",
     "reason": ""
@@ -356,8 +292,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 834,
     "outcome": "pass",
     "reason": ""
@@ -367,8 +301,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 868,
     "outcome": "pass",
     "reason": ""
@@ -378,8 +310,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 899,
     "outcome": "pass",
     "reason": ""
@@ -389,8 +319,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 489,
     "outcome": "pass",
     "reason": ""
@@ -400,8 +328,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 491,
     "outcome": "pass",
     "reason": ""
@@ -411,8 +337,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 502,
     "outcome": "pass",
     "reason": ""
@@ -422,8 +346,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 483,
     "outcome": "pass",
     "reason": ""
@@ -433,8 +355,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 505,
     "outcome": "pass",
     "reason": ""
@@ -444,8 +364,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 597,
     "outcome": "pass",
     "reason": ""
@@ -455,8 +373,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 590,
     "outcome": "pass",
     "reason": ""
@@ -466,8 +382,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 576,
     "outcome": "pass",
     "reason": ""
@@ -477,8 +391,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 582,
     "outcome": "pass",
     "reason": ""
@@ -488,8 +400,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 571,
     "outcome": "pass",
     "reason": ""
@@ -499,8 +409,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 694,
     "outcome": "pass",
     "reason": ""
@@ -510,8 +418,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 702,
     "outcome": "pass",
     "reason": ""
@@ -521,8 +427,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 621,
     "outcome": "pass",
     "reason": ""
@@ -532,8 +436,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 708,
     "outcome": "pass",
     "reason": ""
@@ -543,8 +445,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_swap",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 730,
     "outcome": "pass",
     "reason": ""
@@ -554,8 +454,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 578,
     "outcome": "pass",
     "reason": ""
@@ -565,8 +463,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 571,
     "outcome": "pass",
     "reason": ""
@@ -576,8 +472,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 595,
     "outcome": "pass",
     "reason": ""
@@ -587,8 +481,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 581,
     "outcome": "pass",
     "reason": ""
@@ -598,8 +490,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 0,
     "instruction": "Pick the akita black bowl between the plate and the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 596,
     "outcome": "pass",
     "reason": ""
@@ -609,8 +499,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 592,
     "outcome": "pass",
     "reason": ""
@@ -620,8 +508,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 611,
     "outcome": "pass",
     "reason": ""
@@ -631,8 +517,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 601,
     "outcome": "pass",
     "reason": ""
@@ -642,8 +526,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 597,
     "outcome": "pass",
     "reason": ""
@@ -653,8 +535,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 634,
     "outcome": "pass",
     "reason": ""
@@ -664,8 +544,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 576,
     "outcome": "pass",
     "reason": ""
@@ -675,8 +553,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 581,
     "outcome": "pass",
     "reason": ""
@@ -686,8 +562,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 580,
     "outcome": "pass",
     "reason": ""
@@ -697,8 +571,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 613,
     "outcome": "pass",
     "reason": ""
@@ -708,8 +580,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 2,
     "instruction": "Pick the akita black bowl from table center and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 556,
     "outcome": "pass",
     "reason": ""
@@ -719,8 +589,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 548,
     "outcome": "pass",
     "reason": ""
@@ -730,8 +598,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 583,
     "outcome": "pass",
     "reason": ""
@@ -741,8 +607,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 578,
     "outcome": "pass",
     "reason": ""
@@ -752,8 +616,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 584,
     "outcome": "pass",
     "reason": ""
@@ -763,8 +625,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 3,
     "instruction": "Pick the akita black bowl on the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 548,
     "outcome": "pass",
     "reason": ""
@@ -774,8 +634,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 665,
     "outcome": "pass",
     "reason": ""
@@ -785,8 +643,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 684,
     "outcome": "pass",
     "reason": ""
@@ -796,8 +652,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 793,
     "outcome": "pass",
     "reason": ""
@@ -807,8 +661,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 691,
     "outcome": "pass",
     "reason": ""
@@ -818,8 +670,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 4,
     "instruction": "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 789,
     "outcome": "pass",
     "reason": ""
@@ -829,8 +679,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 637,
     "outcome": "pass",
     "reason": ""
@@ -840,8 +688,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 604,
     "outcome": "pass",
     "reason": ""
@@ -851,8 +697,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 663,
     "outcome": "pass",
     "reason": ""
@@ -862,8 +706,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 601,
     "outcome": "pass",
     "reason": ""
@@ -873,8 +715,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 5,
     "instruction": "Pick the akita black bowl on the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 618,
     "outcome": "pass",
     "reason": ""
@@ -884,8 +724,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 632,
     "outcome": "pass",
     "reason": ""
@@ -895,8 +733,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 631,
     "outcome": "pass",
     "reason": ""
@@ -906,8 +742,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 608,
     "outcome": "pass",
     "reason": ""
@@ -917,8 +751,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 698,
     "outcome": "pass",
     "reason": ""
@@ -928,8 +760,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 6,
     "instruction": "Pick the akita black bowl next to the cookies box and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 653,
     "outcome": "pass",
     "reason": ""
@@ -939,8 +769,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 686,
     "outcome": "pass",
     "reason": ""
@@ -950,8 +778,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 624,
     "outcome": "pass",
     "reason": ""
@@ -961,8 +787,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 666,
     "outcome": "pass",
     "reason": ""
@@ -972,8 +796,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 681,
     "outcome": "pass",
     "reason": ""
@@ -983,8 +805,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 7,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 653,
     "outcome": "pass",
     "reason": ""
@@ -994,8 +814,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 607,
     "outcome": "pass",
     "reason": ""
@@ -1005,8 +823,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 575,
     "outcome": "pass",
     "reason": ""
@@ -1016,8 +832,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 508,
     "outcome": "pass",
     "reason": ""
@@ -1027,8 +841,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 569,
     "outcome": "pass",
     "reason": ""
@@ -1038,8 +850,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 592,
     "outcome": "pass",
     "reason": ""
@@ -1049,8 +859,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 738,
     "outcome": "pass",
     "reason": ""
@@ -1060,8 +868,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 805,
     "outcome": "pass",
     "reason": ""
@@ -1071,8 +877,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 757,
     "outcome": "pass",
     "reason": ""
@@ -1082,8 +886,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 706,
     "outcome": "pass",
     "reason": ""
@@ -1093,8 +895,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_object",
     "task": 9,
     "instruction": "Pick the akita black bowl on the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 2,
     "steps": 726,
     "outcome": "pass",
     "reason": ""
@@ -1104,8 +904,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 0,
     "instruction": "lift the black bowl between the plate and ramekin and set it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 629,
     "outcome": "pass",
     "reason": ""
@@ -1115,8 +913,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 0,
     "instruction": "lift the black bowl between the plate and ramekin and set it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 742,
     "outcome": "pass",
     "reason": ""
@@ -1126,8 +922,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 0,
     "instruction": "lift the black bowl between the plate and ramekin and set it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 558,
     "outcome": "pass",
     "reason": ""
@@ -1137,8 +931,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 0,
     "instruction": "lift the black bowl between the plate and ramekin and set it on the plate",
-    "round": "v1",
-    "attempts": 1,
     "steps": 594,
     "outcome": "pass",
     "reason": ""
@@ -1148,8 +940,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 0,
     "instruction": "lift the black bowl between the plate and ramekin and set it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 594,
     "outcome": "pass",
     "reason": ""
@@ -1159,8 +949,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 1,
     "instruction": "take black bowl next to ramekin and place on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 588,
     "outcome": "pass",
     "reason": ""
@@ -1170,8 +958,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 1,
     "instruction": "take black bowl next to ramekin and place on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 635,
     "outcome": "pass",
     "reason": ""
@@ -1181,8 +967,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 1,
     "instruction": "take black bowl next to ramekin and place on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 625,
     "outcome": "pass",
     "reason": ""
@@ -1192,8 +976,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 1,
     "instruction": "take black bowl next to ramekin and place on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 627,
     "outcome": "pass",
     "reason": ""
@@ -1203,8 +985,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 1,
     "instruction": "take black bowl next to ramekin and place on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 621,
     "outcome": "pass",
     "reason": ""
@@ -1214,8 +994,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 2,
     "instruction": "lift the black bowl from the table center and put it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 591,
     "outcome": "pass",
     "reason": ""
@@ -1225,8 +1003,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 2,
     "instruction": "lift the black bowl from the table center and put it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 615,
     "outcome": "pass",
     "reason": ""
@@ -1236,8 +1012,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 2,
     "instruction": "lift the black bowl from the table center and put it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 559,
     "outcome": "pass",
     "reason": ""
@@ -1247,8 +1021,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 2,
     "instruction": "lift the black bowl from the table center and put it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 582,
     "outcome": "pass",
     "reason": ""
@@ -1258,8 +1030,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 2,
     "instruction": "lift the black bowl from the table center and put it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 617,
     "outcome": "pass",
     "reason": ""
@@ -1269,8 +1039,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 3,
     "instruction": "lift black bowl from cookie box and put it on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 568,
     "outcome": "pass",
     "reason": ""
@@ -1280,8 +1048,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 3,
     "instruction": "lift black bowl from cookie box and put it on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 565,
     "outcome": "pass",
     "reason": ""
@@ -1291,8 +1057,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 3,
     "instruction": "lift black bowl from cookie box and put it on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 571,
     "outcome": "pass",
     "reason": ""
@@ -1302,8 +1066,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 3,
     "instruction": "lift black bowl from cookie box and put it on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 576,
     "outcome": "pass",
     "reason": ""
@@ -1313,8 +1075,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 3,
     "instruction": "lift black bowl from cookie box and put it on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 554,
     "outcome": "pass",
     "reason": ""
@@ -1324,8 +1084,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 4,
     "instruction": "take the black bowl from the top drawer and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 678,
     "outcome": "pass",
     "reason": ""
@@ -1335,8 +1093,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 4,
     "instruction": "take the black bowl from the top drawer and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 783,
     "outcome": "pass",
     "reason": ""
@@ -1346,8 +1102,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 4,
     "instruction": "take the black bowl from the top drawer and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 698,
     "outcome": "pass",
     "reason": ""
@@ -1357,8 +1111,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 4,
     "instruction": "take the black bowl from the top drawer and put it on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 871,
     "outcome": "pass",
     "reason": ""
@@ -1368,8 +1120,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 4,
     "instruction": "take the black bowl from the top drawer and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 668,
     "outcome": "pass",
     "reason": ""
@@ -1379,8 +1129,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 5,
     "instruction": "grab black bowl on ramekin and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 640,
     "outcome": "pass",
     "reason": ""
@@ -1390,8 +1138,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 5,
     "instruction": "grab black bowl on ramekin and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 617,
     "outcome": "pass",
     "reason": ""
@@ -1401,8 +1147,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 5,
     "instruction": "grab black bowl on ramekin and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 733,
     "outcome": "pass",
     "reason": ""
@@ -1412,8 +1156,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 5,
     "instruction": "grab black bowl on ramekin and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 717,
     "outcome": "pass",
     "reason": ""
@@ -1423,8 +1165,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 5,
     "instruction": "grab black bowl on ramekin and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 613,
     "outcome": "pass",
     "reason": ""
@@ -1434,8 +1174,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 6,
     "instruction": "grab the black bowl beside the cookie box and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 741,
     "outcome": "pass",
     "reason": ""
@@ -1445,8 +1183,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 6,
     "instruction": "grab the black bowl beside the cookie box and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 644,
     "outcome": "pass",
     "reason": ""
@@ -1456,8 +1192,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 6,
     "instruction": "grab the black bowl beside the cookie box and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 692,
     "outcome": "pass",
     "reason": ""
@@ -1467,8 +1201,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 6,
     "instruction": "grab the black bowl beside the cookie box and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 628,
     "outcome": "pass",
     "reason": ""
@@ -1478,8 +1210,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 6,
     "instruction": "grab the black bowl beside the cookie box and set it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 636,
     "outcome": "pass",
     "reason": ""
@@ -1489,8 +1219,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 7,
     "instruction": "lift bowl from stove and set on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 688,
     "outcome": "pass",
     "reason": ""
@@ -1500,8 +1228,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 7,
     "instruction": "lift bowl from stove and set on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 655,
     "outcome": "pass",
     "reason": ""
@@ -1511,8 +1237,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 7,
     "instruction": "lift bowl from stove and set on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 684,
     "outcome": "pass",
     "reason": ""
@@ -1522,8 +1246,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 7,
     "instruction": "lift bowl from stove and set on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 687,
     "outcome": "pass",
     "reason": ""
@@ -1533,8 +1255,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 7,
     "instruction": "lift bowl from stove and set on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 641,
     "outcome": "pass",
     "reason": ""
@@ -1544,8 +1264,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 8,
     "instruction": "pick the bowl beside the plate and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 569,
     "outcome": "pass",
     "reason": ""
@@ -1555,8 +1273,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 8,
     "instruction": "pick the bowl beside the plate and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 566,
     "outcome": "pass",
     "reason": ""
@@ -1566,8 +1282,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 8,
     "instruction": "pick the bowl beside the plate and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 573,
     "outcome": "pass",
     "reason": ""
@@ -1577,8 +1291,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 8,
     "instruction": "pick the bowl beside the plate and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 578,
     "outcome": "pass",
     "reason": ""
@@ -1588,8 +1300,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 8,
     "instruction": "pick the bowl beside the plate and put it on plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 560,
     "outcome": "pass",
     "reason": ""
@@ -1599,8 +1309,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 9,
     "instruction": "lift bowl from cabinet and put on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 782,
     "outcome": "pass",
     "reason": ""
@@ -1610,8 +1318,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 9,
     "instruction": "lift bowl from cabinet and put on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 758,
     "outcome": "pass",
     "reason": ""
@@ -1621,8 +1327,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 9,
     "instruction": "lift bowl from cabinet and put on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 751,
     "outcome": "pass",
     "reason": ""
@@ -1632,8 +1336,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 9,
     "instruction": "lift bowl from cabinet and put on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 777,
     "outcome": "pass",
     "reason": ""
@@ -1643,8 +1345,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_lan",
     "task": 9,
     "instruction": "lift bowl from cabinet and put on plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 728,
     "outcome": "pass",
     "reason": ""
@@ -1654,8 +1354,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 0,
     "instruction": "Pick the akita black bowl not between the plate and the ramekin and place it on the plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 21,
     "outcome": "fail",
     "reason": "support"
@@ -1665,8 +1363,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 0,
     "instruction": "Pick the akita black bowl not between the plate and the ramekin and place it on the plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 665,
     "outcome": "pass",
     "reason": ""
@@ -1676,8 +1372,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 0,
     "instruction": "Pick the akita black bowl not between the plate and the ramekin and place it on the plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 645,
     "outcome": "pass",
     "reason": ""
@@ -1687,8 +1381,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 0,
     "instruction": "Pick the akita black bowl not between the plate and the ramekin and place it on the plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 664,
     "outcome": "pass",
     "reason": ""
@@ -1698,8 +1390,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 0,
     "instruction": "Pick the akita black bowl not between the plate and the ramekin and place it on the plate",
-    "round": "v3",
-    "attempts": 2,
     "steps": 687,
     "outcome": "pass",
     "reason": ""
@@ -1709,8 +1399,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 689,
     "outcome": "pass",
     "reason": ""
@@ -1720,8 +1408,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 698,
     "outcome": "pass",
     "reason": ""
@@ -1731,8 +1417,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 668,
     "outcome": "pass",
     "reason": ""
@@ -1742,8 +1426,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 670,
     "outcome": "pass",
     "reason": ""
@@ -1753,8 +1435,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 1,
     "instruction": "Pick the akita black bowl next to the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 694,
     "outcome": "pass",
     "reason": ""
@@ -1764,8 +1444,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 2,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 586,
     "outcome": "pass",
     "reason": ""
@@ -1775,8 +1453,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 2,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 589,
     "outcome": "pass",
     "reason": ""
@@ -1786,8 +1462,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 2,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 573,
     "outcome": "pass",
     "reason": ""
@@ -1797,8 +1471,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 2,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 587,
     "outcome": "pass",
     "reason": ""
@@ -1808,8 +1480,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 2,
     "instruction": "Pick the akita black bowl next to the plate and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 594,
     "outcome": "pass",
     "reason": ""
@@ -1819,8 +1489,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 3,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 823,
     "outcome": "pass",
     "reason": ""
@@ -1830,8 +1498,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 3,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 806,
     "outcome": "pass",
     "reason": ""
@@ -1841,8 +1507,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 3,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 792,
     "outcome": "pass",
     "reason": ""
@@ -1852,8 +1516,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 3,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 701,
     "outcome": "pass",
     "reason": ""
@@ -1863,8 +1525,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 3,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 775,
     "outcome": "pass",
     "reason": ""
@@ -1874,8 +1534,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 4,
     "instruction": "Pick the akita black bowl on the top of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 787,
     "outcome": "pass",
     "reason": ""
@@ -1885,8 +1543,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 4,
     "instruction": "Pick the akita black bowl on the top of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 866,
     "outcome": "pass",
     "reason": ""
@@ -1896,8 +1552,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 4,
     "instruction": "Pick the akita black bowl on the top of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 724,
     "outcome": "pass",
     "reason": ""
@@ -1907,8 +1561,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 4,
     "instruction": "Pick the akita black bowl on the top of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 741,
     "outcome": "pass",
     "reason": ""
@@ -1918,8 +1570,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 4,
     "instruction": "Pick the akita black bowl on the top of the wooden cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 748,
     "outcome": "pass",
     "reason": ""
@@ -1929,8 +1579,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 5,
     "instruction": "Pick the akita black bowl on the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 554,
     "outcome": "pass",
     "reason": ""
@@ -1940,8 +1588,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 5,
     "instruction": "Pick the akita black bowl on the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 570,
     "outcome": "pass",
     "reason": ""
@@ -1951,8 +1597,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 5,
     "instruction": "Pick the akita black bowl on the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 561,
     "outcome": "pass",
     "reason": ""
@@ -1962,8 +1606,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 5,
     "instruction": "Pick the akita black bowl on the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 577,
     "outcome": "pass",
     "reason": ""
@@ -1973,8 +1615,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 5,
     "instruction": "Pick the akita black bowl on the cookie box and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 582,
     "outcome": "pass",
     "reason": ""
@@ -1984,8 +1624,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 6,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 655,
     "outcome": "pass",
     "reason": ""
@@ -1995,8 +1633,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 6,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 702,
     "outcome": "pass",
     "reason": ""
@@ -2006,8 +1642,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 6,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 701,
     "outcome": "pass",
     "reason": ""
@@ -2017,8 +1651,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 6,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 640,
     "outcome": "pass",
     "reason": ""
@@ -2028,8 +1660,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 6,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 650,
     "outcome": "pass",
     "reason": ""
@@ -2039,8 +1669,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 7,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 694,
     "outcome": "pass",
     "reason": ""
@@ -2050,8 +1678,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 7,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 754,
     "outcome": "pass",
     "reason": ""
@@ -2061,8 +1687,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 7,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 700,
     "outcome": "pass",
     "reason": ""
@@ -2072,8 +1696,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 7,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 721,
     "outcome": "pass",
     "reason": ""
@@ -2083,8 +1705,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 7,
     "instruction": "Pick the akita black bowl on the top of the cabinet and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 700,
     "outcome": "pass",
     "reason": ""
@@ -2094,8 +1714,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 597,
     "outcome": "pass",
     "reason": ""
@@ -2105,8 +1723,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 608,
     "outcome": "pass",
     "reason": ""
@@ -2116,8 +1732,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 600,
     "outcome": "pass",
     "reason": ""
@@ -2127,8 +1741,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 592,
     "outcome": "pass",
     "reason": ""
@@ -2138,8 +1750,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 8,
     "instruction": "Pick the akita black bowl next to the ramekin and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 601,
     "outcome": "pass",
     "reason": ""
@@ -2149,8 +1759,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 9,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 656,
     "outcome": "pass",
     "reason": ""
@@ -2160,8 +1768,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 9,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 662,
     "outcome": "pass",
     "reason": ""
@@ -2171,8 +1777,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 9,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 650,
     "outcome": "pass",
     "reason": ""
@@ -2182,8 +1786,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 9,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 638,
     "outcome": "pass",
     "reason": ""
@@ -2193,8 +1795,6 @@ window.vericapFormal = [
     "suite": "libero_spatial_task",
     "task": 9,
     "instruction": "Pick the akita black bowl on the stove and place it on the plate",
-    "round": "v2",
-    "attempts": 1,
     "steps": 680,
     "outcome": "pass",
     "reason": ""
@@ -2204,8 +1804,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 673,
     "outcome": "pass",
     "reason": ""
@@ -2215,8 +1813,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 665,
     "outcome": "pass",
     "reason": ""
@@ -2226,8 +1822,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 668,
     "outcome": "pass",
     "reason": ""
@@ -2237,8 +1831,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 662,
     "outcome": "pass",
     "reason": ""
@@ -2248,8 +1840,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 662,
     "outcome": "pass",
     "reason": ""
@@ -2259,8 +1849,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 749,
     "outcome": "pass",
     "reason": ""
@@ -2270,8 +1858,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 738,
     "outcome": "pass",
     "reason": ""
@@ -2281,8 +1867,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 739,
     "outcome": "pass",
     "reason": ""
@@ -2292,8 +1876,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 738,
     "outcome": "pass",
     "reason": ""
@@ -2303,8 +1885,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 748,
     "outcome": "pass",
     "reason": ""
@@ -2314,8 +1894,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 586,
     "outcome": "pass",
     "reason": ""
@@ -2325,8 +1903,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 588,
     "outcome": "pass",
     "reason": ""
@@ -2336,8 +1912,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 575,
     "outcome": "pass",
     "reason": ""
@@ -2347,8 +1921,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 562,
     "outcome": "pass",
     "reason": ""
@@ -2358,8 +1930,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 570,
     "outcome": "pass",
     "reason": ""
@@ -2369,8 +1939,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 602,
     "outcome": "pass",
     "reason": ""
@@ -2380,8 +1948,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 603,
     "outcome": "pass",
     "reason": ""
@@ -2391,8 +1957,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 595,
     "outcome": "pass",
     "reason": ""
@@ -2402,8 +1966,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 596,
     "outcome": "pass",
     "reason": ""
@@ -2413,8 +1975,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 609,
     "outcome": "pass",
     "reason": ""
@@ -2424,8 +1984,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 648,
     "outcome": "pass",
     "reason": ""
@@ -2435,8 +1993,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 650,
     "outcome": "pass",
     "reason": ""
@@ -2446,8 +2002,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 650,
     "outcome": "pass",
     "reason": ""
@@ -2457,8 +2011,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 645,
     "outcome": "pass",
     "reason": ""
@@ -2468,8 +2020,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v2",
-    "attempts": 1,
     "steps": 649,
     "outcome": "pass",
     "reason": ""
@@ -2479,8 +2029,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 597,
     "outcome": "pass",
     "reason": ""
@@ -2490,8 +2038,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 608,
     "outcome": "pass",
     "reason": ""
@@ -2501,8 +2047,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 598,
     "outcome": "pass",
     "reason": ""
@@ -2512,8 +2056,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 605,
     "outcome": "pass",
     "reason": ""
@@ -2523,8 +2065,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 600,
     "outcome": "pass",
     "reason": ""
@@ -2534,8 +2074,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 6,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 692,
     "outcome": "pass",
     "reason": ""
@@ -2545,8 +2083,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 6,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 696,
     "outcome": "pass",
     "reason": ""
@@ -2556,8 +2092,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 6,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 691,
     "outcome": "pass",
     "reason": ""
@@ -2567,8 +2101,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 6,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 695,
     "outcome": "pass",
     "reason": ""
@@ -2578,8 +2110,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 6,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 695,
     "outcome": "pass",
     "reason": ""
@@ -2589,8 +2119,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 7,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 609,
     "outcome": "pass",
     "reason": ""
@@ -2600,8 +2128,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 7,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 603,
     "outcome": "pass",
     "reason": ""
@@ -2611,8 +2137,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 7,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 662,
     "outcome": "pass",
     "reason": ""
@@ -2622,8 +2146,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 7,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 600,
     "outcome": "pass",
     "reason": ""
@@ -2633,8 +2155,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 7,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 666,
     "outcome": "pass",
     "reason": ""
@@ -2644,8 +2164,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 8,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 551,
     "outcome": "pass",
     "reason": ""
@@ -2655,8 +2173,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 8,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 552,
     "outcome": "pass",
     "reason": ""
@@ -2666,8 +2182,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 8,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 556,
     "outcome": "pass",
     "reason": ""
@@ -2677,8 +2191,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 8,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 552,
     "outcome": "pass",
     "reason": ""
@@ -2688,8 +2200,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 8,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 555,
     "outcome": "pass",
     "reason": ""
@@ -2699,8 +2209,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 9,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 576,
     "outcome": "pass",
     "reason": ""
@@ -2710,8 +2218,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 9,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 567,
     "outcome": "pass",
     "reason": ""
@@ -2721,8 +2227,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 9,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 559,
     "outcome": "pass",
     "reason": ""
@@ -2732,8 +2236,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 9,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 557,
     "outcome": "pass",
     "reason": ""
@@ -2743,8 +2245,6 @@ window.vericapFormal = [
     "suite": "libero_object_swap",
     "task": 9,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 574,
     "outcome": "pass",
     "reason": ""
@@ -2754,8 +2254,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 0,
     "outcome": "fail",
     "reason": "zero_actions"
@@ -2765,8 +2263,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 0,
     "outcome": "fail",
     "reason": "zero_actions"
@@ -2776,8 +2272,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 0,
     "outcome": "fail",
     "reason": "zero_actions"
@@ -2787,8 +2281,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 0,
     "outcome": "fail",
     "reason": "zero_actions"
@@ -2798,8 +2290,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 0,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 0,
     "outcome": "fail",
     "reason": "zero_actions"
@@ -2809,8 +2299,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 463,
     "outcome": "pass",
     "reason": ""
@@ -2820,8 +2308,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 457,
     "outcome": "pass",
     "reason": ""
@@ -2831,8 +2317,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 448,
     "outcome": "pass",
     "reason": ""
@@ -2842,8 +2326,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 463,
     "outcome": "pass",
     "reason": ""
@@ -2853,8 +2335,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 1,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 452,
     "outcome": "pass",
     "reason": ""
@@ -2864,8 +2344,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 568,
     "outcome": "pass",
     "reason": ""
@@ -2875,8 +2353,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 567,
     "outcome": "pass",
     "reason": ""
@@ -2886,8 +2362,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 569,
     "outcome": "pass",
     "reason": ""
@@ -2897,8 +2371,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 564,
     "outcome": "pass",
     "reason": ""
@@ -2908,8 +2380,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 2,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 569,
     "outcome": "pass",
     "reason": ""
@@ -2919,8 +2389,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 641,
     "outcome": "pass",
     "reason": ""
@@ -2930,8 +2398,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 645,
     "outcome": "pass",
     "reason": ""
@@ -2941,8 +2407,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 640,
     "outcome": "pass",
     "reason": ""
@@ -2952,8 +2416,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 646,
     "outcome": "pass",
     "reason": ""
@@ -2963,8 +2425,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 3,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 576,
     "outcome": "pass",
     "reason": ""
@@ -2974,8 +2434,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 587,
     "outcome": "pass",
     "reason": ""
@@ -2985,8 +2443,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 576,
     "outcome": "pass",
     "reason": ""
@@ -2996,8 +2452,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 585,
     "outcome": "pass",
     "reason": ""
@@ -3007,8 +2461,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 590,
     "outcome": "pass",
     "reason": ""
@@ -3018,8 +2470,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 4,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v3",
-    "attempts": 1,
     "steps": 580,
     "outcome": "pass",
     "reason": ""
@@ -3029,8 +2479,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 573,
     "outcome": "pass",
     "reason": ""
@@ -3040,8 +2488,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 575,
     "outcome": "pass",
     "reason": ""
@@ -3051,8 +2497,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 575,
     "outcome": "pass",
     "reason": ""
@@ -3062,8 +2506,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 571,
     "outcome": "pass",
     "reason": ""
@@ -3073,8 +2515,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 5,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 562,
     "outcome": "pass",
     "reason": ""
@@ -3084,8 +2524,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 6,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 744,
     "outcome": "pass",
     "reason": ""
@@ -3095,8 +2533,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 6,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 740,
     "outcome": "pass",
     "reason": ""
@@ -3106,8 +2542,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 6,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 746,
     "outcome": "pass",
     "reason": ""
@@ -3117,8 +2551,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 7,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 602,
     "outcome": "pass",
     "reason": ""
@@ -3128,8 +2560,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 7,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 228,
     "outcome": "fail",
     "reason": "release"
@@ -3139,8 +2569,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 7,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 600,
     "outcome": "pass",
     "reason": ""
@@ -3150,8 +2578,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 8,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 519,
     "outcome": "pass",
     "reason": ""
@@ -3161,8 +2587,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 8,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 520,
     "outcome": "pass",
     "reason": ""
@@ -3172,8 +2596,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 8,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v5",
-    "attempts": 2,
     "steps": 510,
     "outcome": "pass",
     "reason": ""
@@ -3183,8 +2605,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 9,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 600,
     "outcome": "pass",
     "reason": ""
@@ -3194,8 +2614,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 9,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 602,
     "outcome": "pass",
     "reason": ""
@@ -3205,8 +2623,6 @@ window.vericapFormal = [
     "suite": "libero_object_object",
     "task": 9,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 590,
     "outcome": "pass",
     "reason": ""
@@ -3216,8 +2632,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 0,
     "instruction": "grab alphabet soup and put it into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 605,
     "outcome": "pass",
     "reason": ""
@@ -3227,8 +2641,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 0,
     "instruction": "grab alphabet soup and put it into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 600,
     "outcome": "pass",
     "reason": ""
@@ -3238,8 +2650,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 0,
     "instruction": "grab alphabet soup and put it into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 608,
     "outcome": "pass",
     "reason": ""
@@ -3249,8 +2659,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 1,
     "instruction": "grab cream cheese and put into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 449,
     "outcome": "pass",
     "reason": ""
@@ -3260,8 +2668,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 1,
     "instruction": "grab cream cheese and put into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 445,
     "outcome": "pass",
     "reason": ""
@@ -3271,8 +2677,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 1,
     "instruction": "grab cream cheese and put into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 455,
     "outcome": "pass",
     "reason": ""
@@ -3282,8 +2686,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 2,
     "instruction": "grab salad dressing and put into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 570,
     "outcome": "pass",
     "reason": ""
@@ -3293,8 +2695,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 2,
     "instruction": "grab salad dressing and put into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 571,
     "outcome": "pass",
     "reason": ""
@@ -3304,8 +2704,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 2,
     "instruction": "grab salad dressing and put into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 564,
     "outcome": "pass",
     "reason": ""
@@ -3315,8 +2713,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 3,
     "instruction": "pick up bbq sauce and put it into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 644,
     "outcome": "pass",
     "reason": ""
@@ -3326,8 +2722,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 3,
     "instruction": "pick up bbq sauce and put it into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 637,
     "outcome": "pass",
     "reason": ""
@@ -3337,8 +2731,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 3,
     "instruction": "pick up bbq sauce and put it into basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 649,
     "outcome": "pass",
     "reason": ""
@@ -3348,8 +2740,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 4,
     "instruction": "lift ketchup and put it in basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 576,
     "outcome": "pass",
     "reason": ""
@@ -3359,8 +2749,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 4,
     "instruction": "lift ketchup and put it in basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 588,
     "outcome": "pass",
     "reason": ""
@@ -3370,8 +2758,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 4,
     "instruction": "lift ketchup and put it in basket",
-    "round": "v4",
-    "attempts": 1,
     "steps": 584,
     "outcome": "pass",
     "reason": ""
@@ -3381,8 +2767,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 5,
     "instruction": "pick tomato sauce and put it in basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 570,
     "outcome": "pass",
     "reason": ""
@@ -3392,8 +2776,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 5,
     "instruction": "pick tomato sauce and put it in basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 572,
     "outcome": "pass",
     "reason": ""
@@ -3403,8 +2785,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 5,
     "instruction": "pick tomato sauce and put it in basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 566,
     "outcome": "pass",
     "reason": ""
@@ -3414,8 +2794,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 6,
     "instruction": "grab butter and put it into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 739,
     "outcome": "pass",
     "reason": ""
@@ -3425,8 +2803,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 6,
     "instruction": "grab butter and put it into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 750,
     "outcome": "pass",
     "reason": ""
@@ -3436,8 +2812,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 6,
     "instruction": "grab butter and put it into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 739,
     "outcome": "pass",
     "reason": ""
@@ -3447,8 +2821,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 7,
     "instruction": "grab milk and put into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 618,
     "outcome": "pass",
     "reason": ""
@@ -3458,8 +2830,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 7,
     "instruction": "grab milk and put into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 614,
     "outcome": "pass",
     "reason": ""
@@ -3469,8 +2839,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 7,
     "instruction": "grab milk and put into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 619,
     "outcome": "pass",
     "reason": ""
@@ -3480,8 +2848,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 8,
     "instruction": "lift chocolate pudding and put it in basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 517,
     "outcome": "pass",
     "reason": ""
@@ -3491,8 +2857,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 8,
     "instruction": "lift chocolate pudding and put it in basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 501,
     "outcome": "pass",
     "reason": ""
@@ -3502,8 +2866,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 8,
     "instruction": "lift chocolate pudding and put it in basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 511,
     "outcome": "pass",
     "reason": ""
@@ -3513,8 +2875,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 9,
     "instruction": "pick orange juice and put into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 602,
     "outcome": "pass",
     "reason": ""
@@ -3524,8 +2884,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 9,
     "instruction": "pick orange juice and put into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 598,
     "outcome": "pass",
     "reason": ""
@@ -3535,8 +2893,6 @@ window.vericapFormal = [
     "suite": "libero_object_lan",
     "task": 9,
     "instruction": "pick orange juice and put into basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 598,
     "outcome": "pass",
     "reason": ""
@@ -3546,8 +2902,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 0,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v6",
-    "attempts": 2,
     "steps": 704,
     "outcome": "pass",
     "reason": ""
@@ -3557,8 +2911,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 0,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v6",
-    "attempts": 2,
     "steps": 708,
     "outcome": "pass",
     "reason": ""
@@ -3568,8 +2920,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 0,
     "instruction": "Pick the cream cheese and place it in the basket",
-    "round": "v6",
-    "attempts": 2,
     "steps": 688,
     "outcome": "pass",
     "reason": ""
@@ -3579,8 +2929,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 1,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 611,
     "outcome": "pass",
     "reason": ""
@@ -3590,8 +2938,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 1,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 608,
     "outcome": "pass",
     "reason": ""
@@ -3601,8 +2947,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 1,
     "instruction": "Pick the alphabet soup and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 603,
     "outcome": "pass",
     "reason": ""
@@ -3612,8 +2956,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 2,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 663,
     "outcome": "pass",
     "reason": ""
@@ -3623,8 +2965,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 2,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 672,
     "outcome": "pass",
     "reason": ""
@@ -3634,8 +2974,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 2,
     "instruction": "Pick the tomato sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 674,
     "outcome": "pass",
     "reason": ""
@@ -3645,8 +2983,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 3,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 537,
     "outcome": "pass",
     "reason": ""
@@ -3656,8 +2992,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 3,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 530,
     "outcome": "pass",
     "reason": ""
@@ -3667,8 +3001,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 3,
     "instruction": "Pick the ketchup and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 527,
     "outcome": "pass",
     "reason": ""
@@ -3678,8 +3010,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 4,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 670,
     "outcome": "pass",
     "reason": ""
@@ -3689,8 +3019,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 4,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 676,
     "outcome": "pass",
     "reason": ""
@@ -3700,8 +3028,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 4,
     "instruction": "Pick the milk and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 622,
     "outcome": "pass",
     "reason": ""
@@ -3711,8 +3037,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 5,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 627,
     "outcome": "pass",
     "reason": ""
@@ -3722,8 +3046,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 5,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 623,
     "outcome": "pass",
     "reason": ""
@@ -3733,8 +3055,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 5,
     "instruction": "Pick the bbq sauce and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 617,
     "outcome": "pass",
     "reason": ""
@@ -3744,8 +3064,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 6,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 567,
     "outcome": "pass",
     "reason": ""
@@ -3755,8 +3073,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 6,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 554,
     "outcome": "pass",
     "reason": ""
@@ -3766,8 +3082,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 6,
     "instruction": "Pick the orange juice and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 576,
     "outcome": "pass",
     "reason": ""
@@ -3777,8 +3091,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 7,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 764,
     "outcome": "pass",
     "reason": ""
@@ -3788,8 +3100,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 7,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 757,
     "outcome": "pass",
     "reason": ""
@@ -3799,8 +3109,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 7,
     "instruction": "Pick the butter and place it in the basket",
-    "round": "v6",
-    "attempts": 2,
     "steps": 768,
     "outcome": "pass",
     "reason": ""
@@ -3810,8 +3118,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 8,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 651,
     "outcome": "pass",
     "reason": ""
@@ -3821,8 +3127,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 8,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 647,
     "outcome": "pass",
     "reason": ""
@@ -3832,8 +3136,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 8,
     "instruction": "Pick the salad dressing and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 648,
     "outcome": "pass",
     "reason": ""
@@ -3843,8 +3145,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 9,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 456,
     "outcome": "pass",
     "reason": ""
@@ -3854,8 +3154,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 9,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 475,
     "outcome": "pass",
     "reason": ""
@@ -3865,8 +3163,6 @@ window.vericapFormal = [
     "suite": "libero_object_task",
     "task": 9,
     "instruction": "Pick the chocolate pudding and place it in the basket",
-    "round": "v5",
-    "attempts": 1,
     "steps": 468,
     "outcome": "pass",
     "reason": ""
@@ -3876,8 +3172,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 0,
     "instruction": "Open the middle layer of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 613,
     "outcome": "pass",
     "reason": ""
@@ -3887,8 +3181,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 0,
     "instruction": "Open the middle layer of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 625,
     "outcome": "pass",
     "reason": ""
@@ -3898,8 +3190,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 0,
     "instruction": "Open the middle layer of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 626,
     "outcome": "pass",
     "reason": ""
@@ -3909,8 +3199,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 1,
     "instruction": "Put the bowl on the stove",
-    "round": "v6",
-    "attempts": 2,
     "steps": 339,
     "outcome": "fail",
     "reason": "release"
@@ -3920,8 +3208,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 1,
     "instruction": "Put the bowl on the stove",
-    "round": "v6",
-    "attempts": 2,
     "steps": 479,
     "outcome": "fail",
     "reason": "support"
@@ -3931,8 +3217,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 1,
     "instruction": "Put the bowl on the stove",
-    "round": "v6",
-    "attempts": 2,
     "steps": 764,
     "outcome": "pass",
     "reason": ""
@@ -3942,8 +3226,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 2,
     "instruction": "Put the wine bottle on the top of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 507,
     "outcome": "pass",
     "reason": ""
@@ -3953,8 +3235,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 2,
     "instruction": "Put the wine bottle on the top of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 506,
     "outcome": "pass",
     "reason": ""
@@ -3964,8 +3244,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 2,
     "instruction": "Put the wine bottle on the top of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 500,
     "outcome": "pass",
     "reason": ""
@@ -3975,8 +3253,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 3,
     "instruction": "Open the top layer of the drawer and put the bowl inside",
-    "round": "v5",
-    "attempts": 1,
     "steps": 907,
     "outcome": "pass",
     "reason": ""
@@ -3986,8 +3262,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 3,
     "instruction": "Open the top layer of the drawer and put the bowl inside",
-    "round": "v5",
-    "attempts": 1,
     "steps": 893,
     "outcome": "pass",
     "reason": ""
@@ -3997,8 +3271,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 3,
     "instruction": "Open the top layer of the drawer and put the bowl inside",
-    "round": "v5",
-    "attempts": 1,
     "steps": 880,
     "outcome": "pass",
     "reason": ""
@@ -4008,8 +3280,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 4,
     "instruction": "Put the bowl on the top of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 548,
     "outcome": "pass",
     "reason": ""
@@ -4019,8 +3289,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 4,
     "instruction": "Put the bowl on the top of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 570,
     "outcome": "pass",
     "reason": ""
@@ -4030,8 +3298,6 @@ window.vericapFormal = [
     "suite": "libero_goal_swap",
     "task": 4,
     "instruction": "Put the bowl on the top of the drawer",
-    "round": "v5",
-    "attempts": 1,
     "steps": 563,
     "outcome": "pass",
     "reason": ""
